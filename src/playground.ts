@@ -26,6 +26,7 @@ import {
   Problem
 } from "./state";
 import {Example2D, shuffle} from "./dataset";
+import {preprocessCSV} from "./preprocessing";
 import {AppendingLineChart} from "./linechart";
 import * as d3 from 'd3';
 
@@ -168,6 +169,8 @@ let colorScale = d3.scale.linear<string, number>()
 let iter = 0;
 let trainData: Example2D[] = [];
 let testData: Example2D[] = [];
+let csvData: Example2D[] = [];
+let uploadedData: Example2D[] | null = null;
 let network: nn.Node[][] = null;
 let lossTrain = 0;
 let lossTest = 0;
@@ -205,7 +208,60 @@ function makeGUI() {
     generateData();
     parametersChanged = true;
   });
+ d3.select("#load-csv-button").on("click", () => {
+  const input = document.getElementById("csv-file") as HTMLInputElement;
 
+  if (input == null || input.files == null || input.files.length === 0) {
+    d3.select("#csv-status").text("Please select a CSV file.");
+    return;
+  }
+
+  const file = input.files[0];
+  const reader = new FileReader();
+
+  reader.onload = () => {
+    try {
+      const csvText = reader.result as string;
+
+      const result = preprocessCSV(csvText);
+
+      csvData = result.data;
+
+      d3.select("#csv-status")
+        .text(
+          "Loaded " +
+          csvData.length +
+          " samples from " +
+          file.name
+        );
+
+      // Shuffle the data.
+      shuffle(csvData);
+
+      // Split into training and test data.
+      const splitIndex =
+        Math.floor(csvData.length * state.percTrainData / 100);
+
+      trainData = csvData.slice(0, splitIndex);
+      testData = csvData.slice(splitIndex);
+
+      // Update the visualization.
+      heatMap.updatePoints(trainData);
+      heatMap.updateTestPoints(
+        state.showTestData ? testData : []
+      );
+
+      // Rebuild the neural network.
+      reset();
+
+    } catch (error) {
+      d3.select("#csv-status")
+        .text("Error loading CSV: " + error.message);
+    }
+  };
+
+  reader.readAsText(file);
+});
   let dataThumbnails = d3.selectAll("canvas[data-dataset]");
   dataThumbnails.on("click", function() {
     let newDataset = datasets[this.dataset.dataset];
@@ -392,12 +448,66 @@ function makeGUI() {
     d3.select("div.more").style("display", "none");
     d3.select("header").style("display", "none");
   }
+  const loadButton = document.getElementById(
+  "load-csv-button"
+) as HTMLButtonElement;
+
+if (loadButton) {
+  loadButton.addEventListener("click", () => {
+
+    const fileInput =
+      document.getElementById("csv-file") as HTMLInputElement;
+
+    const status =
+      document.getElementById("csv-status");
+
+    if (!fileInput.files || fileInput.files.length === 0) {
+      if (status) {
+        status.textContent = "Please select a CSV file.";
+      }
+      return;
+    }
+
+    const file = fileInput.files[0];
+
+    const reader = new FileReader();
+
+    reader.onload = () => {
+      try {
+
+        const result =
+          preprocessCSV(reader.result as string);
+
+        uploadedData = result.data;
+
+        if (status) {
+          status.textContent =
+            `Loaded ${uploadedData.length} rows`;
+        }
+
+        generateData();
+        reset();
+
+      } catch (err) {
+
+        if (status) {
+          status.textContent =
+            "CSV Error: " + err;
+        }
+      }
+    };
+
+    reader.readAsText(file);
+  });
+}
 }
 
 function updateBiasesUI(network: nn.Node[][]) {
   nn.forEachNode(network, true, node => {
     d3.select(`rect#bias-${node.id}`).style("fill", colorScale(node.bias));
   });
+
+
 }
 
 function updateWeightsUI(network: nn.Node[][], container) {
@@ -1076,7 +1186,13 @@ function generateData(firstTime = false) {
       NUM_SAMPLES_REGRESS : NUM_SAMPLES_CLASSIFY;
   let generator = state.problem === Problem.CLASSIFICATION ?
       state.dataset : state.regDataset;
-  let data = generator(numSamples, state.noise / 100);
+  let data: Example2D[];
+
+if (csvData.length > 0) {
+  data = [...csvData];
+} else {
+  data = generator(numSamples, state.noise / 100);
+}
   // Shuffle the data in-place.
   shuffle(data);
   // Split into train and test data.

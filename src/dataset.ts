@@ -239,3 +239,52 @@ function dist(a: Point, b: Point): number {
   let dy = a.y - b.y;
   return Math.sqrt(dx * dx + dy * dy);
 }
+export function parseCSV(csvText: string): Example2D[] {
+  let lines = csvText.trim().split(/\r?\n/);
+
+  if (lines.length < 2) {
+    throw new Error("CSV must contain a header and at least one row.");
+  }
+
+  let headers = lines[0].split(",").map(header => header.trim());
+
+  if (headers.length < 3) {
+    throw new Error(
+      "CSV must contain at least two features and one label."
+    );
+  }
+
+  let points: Example2D[] = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === "") {
+      continue;
+    }
+
+    let values = lines[i].split(",").map(value => value.trim());
+
+    if (values.length !== headers.length) {
+      throw new Error(
+        "Invalid CSV row at line " + (i + 1)
+      );
+    }
+
+    let x = Number(values[0]);
+    let y = Number(values[1]);
+    let label = Number(values[values.length - 1]);
+
+    if (isNaN(x) || isNaN(y) || isNaN(label)) {
+      throw new Error(
+        "CSV currently supports numeric values only."
+      );
+    }
+
+    points.push({
+      x: x,
+      y: y,
+      label: label
+    });
+  }
+
+  return points;
+}
