@@ -61,6 +61,15 @@ function endsWith(s: string, suffix: string): boolean {
   return s.substr(-suffix.length) === suffix;
 }
 
+/** Decodes a URL-hash value without throwing on malformed sequences. */
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch (e) {
+    return value;
+  }
+}
+
 function getHideProps(obj: any): string[] {
   let result: string[] = [];
   for (let prop in obj) {
@@ -106,6 +115,7 @@ export class State {
   private static PROPS: Property[] = [
     {name: "activation", type: Type.OBJECT, keyMap: activations},
     {name: "regularization", type: Type.OBJECT, keyMap: regularizations},
+    {name: "optimizer", type: Type.OBJECT, keyMap: nn.Optimizers},
     {name: "batchSize", type: Type.NUMBER},
     {name: "dataset", type: Type.OBJECT, keyMap: datasets},
     {name: "regDataset", type: Type.OBJECT, keyMap: regDatasets},
@@ -122,9 +132,7 @@ export class State {
     {name: "xTimesY", type: Type.BOOLEAN},
     {name: "xSquared", type: Type.BOOLEAN},
     {name: "ySquared", type: Type.BOOLEAN},
-    {name: "cosX", type: Type.BOOLEAN},
     {name: "sinX", type: Type.BOOLEAN},
-    {name: "cosY", type: Type.BOOLEAN},
     {name: "sinY", type: Type.BOOLEAN},
     {name: "collectStats", type: Type.BOOLEAN},
     {name: "tutorial", type: Type.STRING},
@@ -136,6 +144,7 @@ export class State {
   [key: string]: any;
   learningRate = 0.03;
   regularizationRate = 0;
+  optimizer: nn.Optimizer = "sgd";
   showTestData = false;
   noise = 0;
   batchSize = 10;
@@ -156,9 +165,7 @@ export class State {
   xTimesY = false;
   xSquared = false;
   ySquared = false;
-  cosX = false;
   sinX = false;
-  cosY = false;
   sinY = false;
   dataset: dataset.DataGenerator = dataset.classifyCircleData;
   regDataset: dataset.DataGenerator = dataset.regressPlane;
@@ -170,7 +177,9 @@ export class State {
   static deserializeState(): State {
     let map: {[key: string]: string} = {};
     for (let keyvalue of window.location.hash.slice(1).split("&")) {
-      let [name, value] = keyvalue.split("=");
+      let parts = keyvalue.split("=");
+      let name = safeDecode(parts[0]);
+      let value = parts[1] == null ? null : safeDecode(parts[1]);
       map[name] = value;
     }
     let state = new State();
@@ -208,7 +217,7 @@ export class State {
           break;
         case Type.BOOLEAN:
           if (hasKey(name)) {
-            state[name] = (map[name] === "false" ? false : true);
+            state[name] = (map[name] === "true");
           }
           break;
         case Type.ARRAY_NUMBER:
@@ -230,6 +239,18 @@ export class State {
     getHideProps(map).forEach(prop => {
       state[prop] = (map[prop] === "true") ? true : false;
     });
+
+    // Validate the network shape coming from the URL. A malformed value
+    // (NaN, negative, empty, too large) would otherwise crash
+    // buildNetwork() with empty/NaN layers.
+    if (!Array.isArray(state.networkShape) ||
+        state.networkShape.length === 0 ||
+        state.networkShape.length > 6 ||
+        state.networkShape.some(n => typeof n !== "number" ||
+            !isFinite(n) || n % 1 !== 0 || n < 1 || n > 8)) {
+      state.networkShape = [4, 2];
+    }
+
     state.numHiddenLayers = state.networkShape.length;
     if (state.seed == null) {
       state.seed = Math.random().toFixed(5);
@@ -256,11 +277,13 @@ export class State {
           type === Type.ARRAY_STRING) {
         value = value.join(",");
       }
-      props.push(`${name}=${value}`);
+      props.push(encodeURIComponent(name) + "=" +
+          encodeURIComponent(String(value)));
     });
     // Serialize properties that correspond to hiding UI controls.
     getHideProps(this).forEach(prop => {
-      props.push(`${prop}=${this[prop]}`);
+      props.push(encodeURIComponent(prop) + "=" +
+          encodeURIComponent(String(this[prop])));
     });
     window.location.hash = props.join("&");
   }

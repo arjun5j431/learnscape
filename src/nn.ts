@@ -44,6 +44,10 @@ export class Node {
   numAccumulatedDers = 0;
   /** Activation function that takes total input and returns node's output */
   activation: ActivationFunction;
+  /** Optimizer state for the bias (momentum/Adam). */
+  biasVelocity = 0;
+  biasM = 0;
+  biasV = 0;
 
   /**
    * Creates a new node with the provided id and activation function.
@@ -167,6 +171,10 @@ export class Link {
   /** Number of accumulated derivatives since the last update. */
   numAccumulatedDers = 0;
   regularization: RegularizationFunction;
+  /** Optimizer state (momentum/Adam). */
+  velocity = 0;
+  m = 0;
+  v = 0;
 
   /**
    * Constructs a link in the neural network initialized with random weight.
@@ -329,18 +337,73 @@ export function backProp(network: Node[][], target: number,
 }
 
 /**
+ * Supported gradient-descent optimizers.
+ */
+export type Optimizer = "sgd" | "momentum" | "adam";
+
+/** Map between optimizer names and their ids (used by the state registry). */
+export let Optimizers: {[key: string]: Optimizer} = {
+  "sgd": "sgd",
+  "momentum": "momentum",
+  "adam": "adam"
+};
+
+/** Fixed hyperparameters of the built-in optimizers. */
+export const OPTIMIZER_DEFAULTS = {
+  momentumDecay: 0.9,
+  adamBeta1: 0.9,
+  adamBeta2: 0.999,
+  adamEpsilon: 1e-8
+};
+
+/**
+ * Applies a single gradient step to a parameter value given its gradient,
+ * using the selected optimizer.
+ */
+function applyOptimizerStep(
+    optimizer: Optimizer, value: number, gradient: number,
+    learningRate: number, t: number, state: {velocity: number, m: number,
+    v: number}): number {
+  switch (optimizer) {
+    case "momentum": {
+      let velocity = OPTIMIZER_DEFAULTS.momentumDecay * state.velocity +
+          gradient;
+      state.velocity = velocity;
+      return value - learningRate * velocity;
+    }
+    case "adam": {
+      state.m = OPTIMIZER_DEFAULTS.adamBeta1 * state.m +
+          (1 - OPTIMIZER_DEFAULTS.adamBeta1) * gradient;
+      state.v = OPTIMIZER_DEFAULTS.adamBeta2 * state.v +
+          (1 - OPTIMIZER_DEFAULTS.adamBeta2) * gradient * gradient;
+      let mHat = state.m / (1 - Math.pow(OPTIMIZER_DEFAULTS.adamBeta1, t));
+      let vHat = state.v / (1 - Math.pow(OPTIMIZER_DEFAULTS.adamBeta2, t));
+      return value - learningRate * mHat /
+          (Math.sqrt(vHat) + OPTIMIZER_DEFAULTS.adamEpsilon);
+    }
+    default:
+      return value - learningRate * gradient;
+  }
+}
+
+/**
  * Updates the weights of the network using the previously accumulated error
- * derivatives.
+ * derivatives and the selected optimizer. `t` is the global optimization
+ * step (1-based), used by Adam's bias correction.
  */
 export function updateWeights(network: Node[][], learningRate: number,
-    regularizationRate: number) {
+    regularizationRate: number, optimizer: Optimizer = "sgd",
+    t: number = 1) {
   for (let layerIdx = 1; layerIdx < network.length; layerIdx++) {
     let currentLayer = network[layerIdx];
     for (let i = 0; i < currentLayer.length; i++) {
       let node = currentLayer[i];
       // Update the node's bias.
       if (node.numAccumulatedDers > 0) {
-        node.bias -= learningRate * node.accInputDer / node.numAccumulatedDers;
+        let biasGradient = node.accInputDer / node.numAccumulatedDers;
+        node.bias = applyOptimizerStep(optimizer, node.bias, biasGradient,
+            learningRate, t, {velocity: node.biasVelocity, m: node.biasM,
+            v: node.biasV});
         node.accInputDer = 0;
         node.numAccumulatedDers = 0;
       }
@@ -353,12 +416,11 @@ export function updateWeights(network: Node[][], learningRate: number,
         let regulDer = link.regularization ?
             link.regularization.der(link.weight) : 0;
         if (link.numAccumulatedDers > 0) {
-          // Update the weight based on dE/dw.
-          link.weight = link.weight -
-              (learningRate / link.numAccumulatedDers) * link.accErrorDer;
-          // Further update the weight based on regularization.
-          let newLinkWeight = link.weight -
-              (learningRate * regularizationRate) * regulDer;
+          let gradient = link.accErrorDer / link.numAccumulatedDers +
+              regularizationRate * regulDer;
+          let newLinkWeight = applyOptimizerStep(optimizer, link.weight,
+              gradient, learningRate, t, {velocity: link.velocity, m: link.m,
+              v: link.v});
           if (link.regularization === RegularizationFunction.L1 &&
               link.weight * newLinkWeight < 0) {
             // The weight crossed 0 due to the regularization term. Set it to 0.
@@ -373,6 +435,69 @@ export function updateWeights(network: Node[][], learningRate: number,
       }
     }
   }
+}
+
+/** Resets all optimizer state (velocities / Adam moments). */
+export function resetOptimizerState(network: Node[][]) {
+  forEachNode(network, true, node => {
+    node.biasVelocity = 0;
+    node.biasM = 0;
+    node.biasV = 0;
+    for (let j = 0; j < node.inputLinks.length; j++) {
+      let link = node.inputLinks[j];
+      link.velocity = 0;
+      link.m = 0;
+      link.v = 0;
+    }
+  });
+}
+
+/**
+ * Flattens every trainable parameter (link weights, then non-input biases)
+ * into a single array. Used by the loss landscape analyzer.
+ */
+export function getParams(network: Node[][]): number[] {
+  let params: number[] = [];
+  forEachNode(network, true, node => {
+    for (let j = 0; j < node.inputLinks.length; j++) {
+      params.push(node.inputLinks[j].weight);
+    }
+    params.push(node.bias);
+  });
+  return params;
+}
+
+/** Restores parameters previously read by getParams(). */
+export function setParams(network: Node[][], params: number[]) {
+  let index = 0;
+  forEachNode(network, true, node => {
+    for (let j = 0; j < node.inputLinks.length; j++) {
+      node.inputLinks[j].weight = params[index++];
+    }
+    node.bias = params[index++];
+  });
+}
+
+/**
+ * Returns the mean squared gradient norm (over all link weights and biases)
+ * for the last backpropagation pass. Requires backProp() to have run
+ * afterwards (uses link.errorDer / node.inputDer).
+ */
+export function getGradientNorm(network: Node[][]): number {
+  let sum = 0;
+  let count = 0;
+  forEachNode(network, true, node => {
+    sum += node.inputDer * node.inputDer;
+    count++;
+    for (let j = 0; j < node.inputLinks.length; j++) {
+      let link = node.inputLinks[j];
+      if (!link.isDead) {
+        sum += link.errorDer * link.errorDer;
+        count++;
+      }
+    }
+  });
+  return count > 0 ? Math.sqrt(sum / count) : 0;
 }
 
 /** Iterates over every node in the network/ */

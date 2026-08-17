@@ -1,0 +1,13 @@
+{
+  "name": "playwrite_test",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Playwright E2E tests for the Deep Playground loss-landscape explorer",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.44.0"
+  }
+}

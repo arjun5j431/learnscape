@@ -2,3 +2,6 @@ node_modules/
 dist/
 *.log
 .vscode
+playwrite_test/test-results/
+playwrite_test/playwright-report/
+resume: /home/glitchidey/Desktop/majorproject handcoded/playground/Docs/tanya_updated_resume (2).pdf

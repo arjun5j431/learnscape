@@ -992,3 +992,244 @@ footer .links a:hover {
 #main-part .mdl-slider.is-upgraded:focus:not(:active)::-webkit-slider-thumb {
   box-shadow: 0 0 0 10px rgba(0,0,0, 0.12);
 }
+
+/* Loss Landscape Panel */
+
+#landscape-panel {
+  margin-top: 10px;
+  margin-bottom: 50px;
+  padding: 10px 0;
+}
+
+#landscape-panel h4 {
+  display: flex;
+  align-items: center;
+  font-weight: 400;
+  font-size: 16px;
+  text-transform: uppercase;
+  position: relative;
+  padding-bottom: 8px;
+  margin: 0;
+  line-height: 1.4em;
+}
+
+#landscape-panel h5 {
+  font-weight: 400;
+  font-size: 14px;
+  margin: 0 0 6px 0;
+}
+
+#landscape-panel p {
+  font-size: 13px;
+  line-height: 1.4em;
+  color: #666;
+}
+
+#landscape-panel .landscape-guide {
+  background: #fbfbf7;
+  border: 1px solid #e4e0c8;
+  border-radius: 4px;
+  padding: 10px 14px;
+  margin: 10px 0 4px 0;
+}
+
+#landscape-panel .landscape-guide h5 {
+  margin: 0 0 6px 0;
+  color: #7a6b1f;
+}
+
+#landscape-panel .landscape-guide p {
+  margin: 0 0 6px 0;
+  color: #555;
+}
+
+#landscape-panel .landscape-guide ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6em;
+  color: #555;
+}
+
+#landscape-panel .landscape-guide b {
+  color: #333;
+}
+
+#landscape-panel .landscape-status {
+  font-size: 12px;
+  color: #0877bd;
+  min-height: 16px;
+}
+
+#landscape-panel .landscape-insight {
+  font-size: 13px;
+  line-height: 1.5em;
+  color: #333;
+  background: #f0f6fc;
+  border-left: 3px solid #0877bd;
+  padding: 8px 12px;
+  margin: 10px 0;
+}
+
+#landscape-panel .landscape-insight b {
+  color: #055a8c;
+}
+
+#landscape-panel .landscape-controls {
+  margin: 12px 0;
+}
+
+#landscape-panel .landscape-controls .mdl-button {
+  margin-right: 12px;
+}
+
+#landscape-panel .landscape-stats {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 10px 0 14px 0;
+}
+
+#landscape-panel .landscape-stat {
+  background: #f5f6f7;
+  border: 1px solid #e0e0e0;
+  border-radius: 4px;
+  padding: 6px 10px;
+  margin: 0 8px 8px 0;
+  font-size: 12px;
+  min-width: 130px;
+}
+
+#landscape-panel .landscape-stat span {
+  display: block;
+  color: #666;
+  text-transform: uppercase;
+  font-size: 10px;
+  margin-bottom: 2px;
+}
+
+#landscape-panel .landscape-canvases {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+#landscape-panel .landscape-canvases > div {
+  margin: 0 24px 20px 0;
+}
+
+#landscape-panel canvas {
+  border: 1px solid #e0e0e0;
+  background: #fafafa;
+  cursor: grab;
+  display: block;
+}
+
+#landscape-panel canvas:active {
+  cursor: grabbing;
+}
+
+#landscape-panel .landscape-legend {
+  display: flex;
+  align-items: center;
+  margin: 0 0 14px 0;
+  font-size: 12px;
+  color: #666;
+}
+
+#landscape-panel .landscape-legend svg {
+  margin: 0 8px;
+}
+
+#landscape-panel .legend-range {
+  margin-left: 8px;
+  font-size: 11px;
+  color: #999;
+}
+
+#landscape-panel .canvas-wrap {
+  position: relative;
+  display: inline-block;
+}
+
+#landscape-panel .canvas-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+  opacity: 1;
+  transition: opacity 0.6s ease;
+}
+
+#landscape-panel .canvas-hint.faded {
+  opacity: 0;
+}
+
+#landscape-panel .loss-readout {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  display: none;
+  pointer-events: none;
+  font-family: monospace;
+}
+
+#landscape-panel .landscape-verdict {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 10px;
+  border-radius: 12px;
+  display: none;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+#landscape-panel .landscape-verdict.good {
+  background: #1e8e3e;
+}
+
+#landscape-panel .landscape-verdict.ok {
+  background: #f9a825;
+}
+
+#landscape-panel .landscape-verdict.train {
+  background: #1a73e8;
+}
+
+#landscape-panel .landscape-verdict.warn {
+  background: #d93025;
+}
+
+#landscape-insight.level-good {
+  border-left-color: #1e8e3e;
+  background: #f0faf2;
+}
+
+#landscape-insight.level-ok {
+  border-left-color: #f9a825;
+  background: #fdf8ee;
+}
+
+#landscape-insight.level-train {
+  border-left-color: #1a73e8;
+  background: #f0f6fc;
+}
+
+#landscape-insight.level-warn {
+  border-left-color: #d93025;
+  background: #fdf0ef;
+}

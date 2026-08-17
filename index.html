@@ -15,7 +15,6 @@ limitations under the License.
 ==============================================================================-->
 <html>
 <head lang="en">
-  <link rel="icon" type="image/png" href="favicon.png">
   <meta charset="utf-8">
   <meta name="viewport" content="width=1024">
   <meta name="keywords" content="neural networks,machine learning,javascript">
@@ -128,6 +127,16 @@ limitations under the License.
           </select>
         </div>
       </div>
+      <div class="control ui-optimizer">
+        <label for="optimizer">Optimizer</label>
+        <div class="select">
+          <select id="optimizer">
+            <option value="sgd">SGD</option>
+            <option value="momentum">Momentum</option>
+            <option value="adam">Adam</option>
+          </select>
+        </div>
+      </div>
       <div class="control ui-problem">
         <label for="problem">Problem type</label>
         <div class="select">
@@ -185,6 +194,14 @@ limitations under the License.
     type="button"
   >
     Load CSV
+  </button>
+
+  <button
+    class="basic-button"
+    id="clear-csv-button"
+    type="button"
+  >
+    Clear CSV
   </button>
 
   <p id="csv-status"></p>
@@ -327,6 +344,94 @@ limitations under the License.
       </div>
     </div>
 
+  </div>
+
+  <!-- Loss Landscape -->
+  <div id="landscape-panel" class="l--page">
+    <div class="column">
+      <h4>
+        <span>Loss Landscape Analysis</span>
+      </h4>
+      <div class="landscape-guide">
+        <h5>What am I looking at?</h5>
+        <p>
+          The network has many weights, so instead of plotting all of them
+          this view maps the network's <b>error</b> along two random
+          directions (u, v) through its weights. Blue valleys = good weight
+          settings, orange peaks = bad ones.
+        </p>
+        <ul>
+          <li><b>Center of the plot = your trained network</b> (cyan ring).</li>
+          <li><b>Height and color</b> = average error at that point
+            (blue = low error, orange = high error).</li>
+          <li><b>White line</b> = where training actually moved, epoch by
+            epoch (green dot = start, white dot = end).</li>
+          <li><b>White ring</b> = the best point found on this slice.
+            <b>u</b> and <b>v</b> are the two random weight directions.</li>
+          <li><b>Good sign:</b> the white line ends in a blue valley, close
+            to the ring, and the valley is flat and wide.</li>
+        </ul>
+      </div>
+      <p>
+        Drag the 3D view to rotate it, use the mouse wheel to zoom, and hover
+        the surface to read the error at any point.
+      </p>
+      <div class="landscape-controls">
+        <button id="compute-landscape-button" class="mdl-button mdl-js-button
+            mdl-button--raised mdl-button--colored">
+          Compute loss landscape
+        </button>
+        <button id="auto-tune-button" class="mdl-button mdl-js-button
+            mdl-button--raised mdl-button--colored">
+          Auto-tune
+        </button>
+        <button id="correlate-button" class="mdl-button mdl-js-button
+            mdl-button--raised">
+          Analyze geometry &harr; generalization
+        </button>
+      </div>
+      <p id="landscape-status" class="landscape-status"></p>
+      <p id="tune-status" class="landscape-status"></p>
+      <p id="correlate-status" class="landscape-status"></p>
+      <div id="landscape-insight" class="landscape-insight"></div>
+      <div id="landscape-stats" class="landscape-stats"></div>
+      <div class="landscape-legend">
+        <span class="legend-label">Low loss</span>
+        <svg width="160" height="12">
+          <defs>
+            <linearGradient id="loss-gradient" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#0877bd"></stop>
+              <stop offset="50%" stop-color="#e8eaeb"></stop>
+              <stop offset="100%" stop-color="#f59322"></stop>
+            </linearGradient>
+          </defs>
+          <rect width="160" height="12" fill="url('#loss-gradient')"></rect>
+        </svg>
+        <span class="legend-label">High loss</span>
+        <span class="legend-range">(<span id="legend-min">--</span> to
+          <span id="legend-max">--</span>)</span>
+      </div>
+      <div class="landscape-canvases">
+        <div>
+          <h5>2D map - top view (u / v weight directions)</h5>
+          <div class="canvas-wrap">
+            <canvas id="landscape-2d-canvas" width="400" height="400"></canvas>
+            <div class="canvas-hint">White line = training path</div>
+          </div>
+        </div>
+        <div>
+          <h5>3D map - height = error</h5>
+          <div class="canvas-wrap">
+            <canvas id="landscape-3d-canvas" width="400" height="400"></canvas>
+            <div class="loss-readout" id="loss-readout"></div>
+            <div class="landscape-verdict" id="landscape-verdict"></div>
+            <div class="canvas-hint" id="canvas-hint-3d">
+              Drag to rotate &middot; Scroll to zoom
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- More -->

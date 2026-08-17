@@ -1,0 +1,41 @@
+# AGENTS.md
+
+Fork of Google's TensorFlow Playground (2016-era TS + d3) customized for a major project ("Neural Network Loss Landscape Explorer"): CSV upload/preprocessing (incl. outlier detection), loss-landscape visualization (2D + 3D surfaces, flatness, curvature, trajectories, gradient flow), optimizer selection (SGD/Momentum/Adam), hyperparameter auto-tuning, and Three.js 3D work. The neural net is hand-rolled JS (`src/nn.ts`), not tf.js.
+
+## Commands
+
+- `npm run build` — full build to `dist/` (runs `prep`, browserify+tsify+uglify, CSS/HTML concat)
+- `npm run serve-watch` — dev server + auto-rebuild on change (recommended workflow)
+- `npm run serve` — serves `dist/` only; run `npm run build` first
+- `npm run prep` — regenerates `dist/lib.js` (MDL + seedrandom concat); required before serving, included in build/watch
+- No tests or lint script exist (tslint.json is dead config; don't add a test runner without asking)
+- Verify with `npm run build` — if it passes, the app compiles
+- Browser-free smoke tests: `npx tsc src/preprocessing.ts src/losslandscape.ts src/nn.ts src/dataset.ts --outDir /tmp/x --module commonjs` then `require()` the output in `node` and exercise `parseCSV`/`preprocessCSV`/`mapLabelsToBinary`/`sampleLossSurface` (these modules have no d3 runtime dependency — dataset.ts needs a symlinked `d3` in `/tmp/x/node_modules` or `NODE_PATH`). See the auto-tune/landscape checks in `Docs/Compliance_Audit_Report.md` for example smoke outputs.
+
+## Architecture
+
+- `src/playground.ts` — browserify entry point (bundle entry is `src/playground.ts`); UI, dataset loading, `oneStep()` training loop, `generateData()`, loss-landscape compute/render (2D canvas + three.js 3D), Hessian spectrum, geometry↔generalization correlation, `autoTune()`; runs top-level init code at import
+- `src/nn.ts` — pure-JS NN: network is `nn.Node[][]` (layers of `Node`s with `Link` weights); `buildNetwork` / `forwardProp` / `backProp` / `updateWeights` (now optimizer-aware: `optimizer` + step `t` args, per-link/per-bias `velocity`/`m`/`v` state, `resetOptimizerState`, bias-corrected Adam); param serialization `getParams`/`setParams` (for the landscape sampler); `getGradientNorm` (mean squared gradient magnitude after a backprop pass); `Optimizers` registry used by `state.ts`'s optimizer prop
+- `src/dataset.ts` — built-in generators (circle, XOR, gauss, spiral, regression) + `shuffle`
+- `src/preprocessing.ts` — the active CSV pipeline: parse → categorical encoding (first-seen order) → missing→column-mean → per-column normalize to [0,1] → x/y mapped to the [-6,6] canvas range; exports `mapLabelsToBinary()` (±1 remap used for classification) and `validateData()` (class balance, constant columns, missing/non-numeric labels → `warnings` shown in the CSV status line); returns `PreprocessedData` (`data`, `features`, `featureNames`, `labels`, `labelName`, `outliers` — robust median/MAD z-scores, |z| > 3, reported in the CSV status line, `warnings`)
+- `src/losslandscape.ts` — loss-surface analysis: `sampleLossSurface()` samples the MSE over a grid (default 40×40) along two random orthogonal weight directions centered on the trained weights; returns `LandscapeResult` (grid, u/v, min position, metrics, projected trajectory). Metrics: flat basin % (≤ 1.05×grid min), directional curvature (2nd finite differences along u/v), center loss. `computeHessianSpectrum()` builds the full Hessian of the MSE w.r.t. all parameters (central finite differences of the gradient, ε = 1e-4·(1+mean|θ|), symmetrized) and eigendecomposes it with a Jacobi algorithm (ascending eigenvalues; λmax = sharpness, λmin, λmean; skipped when params > 400). Accepts an optional `inputFn` so extra feature toggles are honored
+- `src/state.ts` — global UI state + dataset/activation/regularization/optimizer registries (keyed by string name); `deserializeState` validates `networkShape` from the URL hash
+- `src/heatmap.ts`, `src/linechart.ts` — d3 viz
+- `src/three.d.ts` — ambient `declare module "three";` (three@0.128 ships no types and `@types/three` is not installed)
+- CSV flow: `index.html` `#csv-file`/`#load-csv-button` → `preprocessCSV` → label mapping (classification) → `csvData` → `generateData()` (splits by `state.percTrainData`, shuffles into `trainData`/`testData`); `generateData()` uses `csvData` when non-empty, overriding the built-in dataset generator. `#clear-csv-button` or clicking a dataset thumbnail clears `csvData`
+- Loss landscape flow: `oneStep()` records `nn.getParams(network)` per epoch (capped at 300) + mean gradient norm; "Compute loss landscape" → `sampleLossSurface` → 2D canvas render (`#landscape-2d-canvas`, ImageData + trajectory/min overlays) and 3D render (`#landscape-3d-canvas`, three r128 `MeshBasicMaterial` vertex colors, drag-rotate, wheel-zoom) plus `computeHessianSpectrum` (λmax/λmin/λmean in `#landscape-stats`); "Auto-tune" → silent grid search lr {0.003, 0.01, 0.03} × batch {5, 10, 20}, 150 epochs/trial, best applied via `reset()`; "Analyze geometry ↔ generalization" → `correlateGeometryGeneralization()` retrains 6 throw-away nets (lr × batch {5, 20}) and reports the Pearson r between Hessian λmax and the generalization gap
+
+## Gotchas
+
+- CSV limitation: only the first two columns are plotted (X/Y) and the network only ever sees `constructInput(x, y)` — `PreprocessedData.features`/`featureNames`/`labels`/`labelName` are computed but never consumed by `playground.ts`. Extra CSV columns are currently dead data.
+- Old toolchain: TypeScript 2.9, d3 v3, three ^0.128.0 (old API), MDL 1.3. Don't use modern TS syntax (no optional chaining, no `unknown`, no `Number.isInteger`). Style: double quotes, semicolons, 80-char lines (per tslint.json); codebase is untyped-loosely (untyped params are the norm — don't "fix" them).
+- `uglify-js` must stay on v3+ — three's r128 build uses ES6 classes that uglify-js 2 cannot parse (build fails with "Parse error … class EventDispatcher").
+- `dist/` is gitignored build output — never hand-edit; edit `styles.css`/`index.html`/`src/*.ts` and rebuild.
+- `backup/` holds pre-customization snapshots (`index.backup.html`, `*.backup.ts`) — don't edit them; excluded from the build via `tsconfig.json` `exclude` (tsify typechecks the whole project, so any `.ts` file added outside `src/` must be excluded there too).
+- `src/three-test.ts` is empty and untracked — legacy placeholder; the real 3D work lives in `playground.ts` (`renderLossSurface3D`) — do not delete without checking it's not referenced.
+- CSV gotchas: labels are auto-mapped to ±1 only when `state.problem === CLASSIFICATION`; files > 5 MB are rejected; malformed rows (wrong column count) throw.
+- `analytics.js` is a no-op `ga()` stub — `userHasInteracted()`/`simulationStarted()` call `ga()`; don't restore real analytics without a real tracking ID.
+- `Docs/` holds project docs: `Neural_Network_Loss_Landscape_Explorer_README.md` (product vision + implementation-status table), `Project Synopsis PPT prototype (1).pptx`, `Project_Synopsis_PPT_Report.md` (reconciles synopsis claims vs. implemented code), and `Compliance_Audit_Report.md` (doc→code compliance matrix; read before working on roadmap items).
+- `playwrite_test/` — isolated Playwright E2E suite (own `package.json`, `@playwright/test` pinned 1.44 for Node 18, chromium browser). Run: rebuild `dist/` (`npm run build` in root), then `npm test` inside `playwrite_test/`. Files are `.js` (not `.ts`) to stay out of tsify's typecheck. Covers training loop, optimizer switch, CSV upload + outlier report, loss landscape (2D/3D), auto-tune, reset invalidation. Note: three r128 creates a WebGL2 context in Chromium; the 3D test checks `webgl2`/`webgl`/`experimental-webgl`.
+- Git: `playground/` is its own git repo (checkpoint-style commits). The parent dir belongs to a separate home-level repo (`/home/glitchidey`, one commit) — always run git from `playground/`.
+- `test.csv` at repo root is the sample CSV for manual testing of the upload feature. Full bug/fix log: `error.md`.

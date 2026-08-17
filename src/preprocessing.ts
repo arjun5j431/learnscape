@@ -11,6 +11,20 @@ export interface PreprocessedData {
   // Target column
   labels: number[];
   labelName: string;
+
+  // Outliers detected in numeric feature columns (|z-score| > threshold)
+  outliers?: OutlierInfo[];
+
+  // Non-fatal data-quality warnings (missing labels, class imbalance,
+  // constant columns), shown in the CSV status line.
+  warnings?: string[];
+}
+
+export interface OutlierInfo {
+  column: string;
+  row: number;
+  value: number;
+  zScore: number;
 }
 /**
  * Parse a CSV string into rows.
@@ -25,9 +39,25 @@ export function parseCSV(csvText: string): string[][] {
     throw new Error("CSV must contain a header and at least one row.");
   }
 
-  return lines.map(line => {
+  const rows = lines.map(line => {
     return line.split(",").map(value => value.trim());
   });
+
+  const numColumns = rows[0].length;
+
+  // Validate that every row has the same number of columns as the
+  // header. Otherwise malformed rows would be silently mean-filled.
+  rows.slice(1).forEach((row, index) => {
+    if (row.length !== numColumns) {
+      throw new Error(
+        "Invalid CSV row at line " + (index + 2) +
+        ": expected " + numColumns + " columns, got " +
+        row.length + "."
+      );
+    }
+  });
+
+  return rows;
 }
 
 /**
@@ -67,7 +97,8 @@ function convertColumn(values: string[]): number[] {
 
     const numberValue = Number(value);
 
-    return isNaN(numberValue) ? NaN : numberValue;
+    // isFinite rejects Infinity/-Infinity as well as NaN.
+    return isFinite(numberValue) ? numberValue : NaN;
   });
 
   const isNumeric = numericValues.every(value => !isNaN(value));
@@ -109,6 +140,174 @@ function normalize(values: number[]): number[] {
 }
 
 /**
+ * The playground's data canvas is fixed to the [-6, 6] domain (see
+ * xDomain in playground.ts). Normalized [0, 1] values are mapped onto
+ * this range so uploaded points are fully visible and use the same
+ * coordinate scale as the built-in datasets.
+ */
+const CANVAS_HALF_RANGE = 6;
+
+function toCanvasRange(values: number[]): number[] {
+  return values.map(value =>
+    value * 2 * CANVAS_HALF_RANGE - CANVAS_HALF_RANGE
+  );
+}
+
+/**
+ * Maps labels to the -1/+1 convention the playground expects for
+ * classification (tanh output activation, color scale [-1, 0, 1] and a
+ * discretize threshold at 0). The largest label value maps to +1 and
+ * everything else to -1. Callers must only apply this for
+ * classification problems; regression labels are used as-is.
+ */
+export function mapLabelsToBinary(points: Example2D[]): Example2D[] {
+  if (points.length === 0) {
+    return points;
+  }
+
+  const maxLabel = Math.max(...points.map(point => point.label));
+
+  return points.map(point => ({
+    x: point.x,
+    y: point.y,
+    label: point.label === maxLabel ? 1 : -1
+  }));
+}
+
+/**
+ * Detects outliers in numeric columns using a robust z-score based on the
+ * median and median absolute deviation (MAD). Returns one entry per
+ * flagged cell. Non-finite and categorical columns are skipped.
+ */
+function detectOutliers(
+    columns: number[][],
+    columnNames: string[],
+    rows: number): OutlierInfo[] {
+  const Z_SCORE_THRESHOLD = 3;
+  const MAD_Z_FACTOR = 0.6745;
+  const outliers: OutlierInfo[] = [];
+
+  columns.forEach((column, columnIndex) => {
+    const finite = column.filter(value => isFinite(value));
+
+    if (finite.length === 0) {
+      return;
+    }
+
+    const sorted = finite.slice().sort((a, b) => a - b);
+    const median = sorted[Math.floor(sorted.length / 2)];
+    const deviations = finite.map(value => Math.abs(value - median))
+        .sort((a, b) => a - b);
+    const mad = deviations[Math.floor(deviations.length / 2)];
+
+    if (mad === 0) {
+      // Fall back to mean/std when all values are (nearly) identical.
+      const mean = finite.reduce((sum, value) => sum + value, 0) /
+          finite.length;
+      const variance = finite.reduce(
+        (sum, value) => sum + (value - mean) * (value - mean),
+        0
+      ) / finite.length;
+      const std = Math.sqrt(variance);
+      if (std === 0) {
+        return;
+      }
+      column.forEach((value, rowIndex) => {
+        if (isFinite(value) &&
+            Math.abs(value - mean) / std > Z_SCORE_THRESHOLD) {
+          outliers.push({
+            column: columnNames[columnIndex],
+            row: rowIndex + 2,
+            value,
+            zScore: Math.abs(value - mean) / std
+          });
+        }
+      });
+      return;
+    }
+
+    column.forEach((value, rowIndex) => {
+      if (!isFinite(value)) {
+        return;
+      }
+      const zScore = MAD_Z_FACTOR * (value - median) / mad;
+
+      if (zScore > Z_SCORE_THRESHOLD) {
+        outliers.push({
+          column: columnNames[columnIndex],
+          row: rowIndex + 2,
+          value,
+          zScore
+        });
+      }
+    });
+  });
+
+  return outliers;
+}
+
+/**
+ * Data-quality checks on the preprocessed columns. Returns a list of
+ * human-readable warnings: missing/non-numeric label cells, imbalanced
+ * label classes, and constant (zero-variance) feature columns.
+ */
+function validateData(
+    rawDataRows: string[][],
+    headers: string[],
+    numericalColumns: number[][],
+    normalizedFeatureColumns: number[][]): string[] {
+  const warnings: string[] = [];
+
+  // Missing or non-numeric label cells (last column). convertColumn
+  // mean-fills them silently, so surface it.
+  const labelColumn = rawDataRows.map(row =>
+    row[row.length - 1] || ""
+  );
+  let badLabels = labelColumn.filter(value =>
+    value === "" || !isFinite(Number(value))
+  ).length;
+  if (badLabels > 0) {
+    warnings.push(
+      badLabels + " label value" + (badLabels === 1 ? " was" : "s were") +
+      " missing or non-numeric and " +
+      (badLabels === 1 ? "was" : "were") + " mean-filled."
+    );
+  }
+
+  // Class balance: ratio of the largest to smallest distinct label class.
+  const labelValues = numericalColumns[numericalColumns.length - 1];
+  const counts: {[key: number]: number} = {};
+  for (let i = 0; i < labelValues.length; i++) {
+    const key = labelValues[i];
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  const classSizes = Object.keys(counts).map(key => counts[key]);
+  if (classSizes.length > 1) {
+    const maxClass = Math.max(...classSizes);
+    const minClass = Math.min(...classSizes);
+    if (minClass > 0 && maxClass / minClass >= 2) {
+      warnings.push(
+        "Imbalanced classes: largest has " + maxClass + " samples, " +
+        "smallest " + minClass + " (ratio " +
+        (maxClass / minClass).toFixed(1) + ":1)."
+      );
+    }
+  }
+
+  // Constant (zero-variance) feature columns.
+  normalizedFeatureColumns.forEach((column, index) => {
+    if (column.every(value => value === 0)) {
+      warnings.push(
+        "Column '" + headers[index] + "' is constant and carries no " +
+        "information."
+      );
+    }
+  });
+
+  return warnings;
+}
+
+/**
  * Preprocess CSV data.
  *
  * Expected structure:
@@ -121,8 +320,7 @@ function normalize(values: number[]): number[] {
  * The last column becomes the label.
  */
 export function preprocessCSV(csvText: string): PreprocessedData {
-  console.log("🔥 preprocessCSV CALLED");
-    const rows = parseCSV(csvText);
+  const rows = parseCSV(csvText);
 
   const headers = rows[0];
   const dataRows = rows.slice(1);
@@ -201,9 +399,11 @@ for (
   features.push(row);
 }
 
-  // First two columns are used for visualization.
-  const xValues = normalize(numericalColumns[0]);
-  const yValues = normalize(numericalColumns[1]);
+  // First two columns are used for visualization. Normalized [0, 1]
+  // values are mapped onto the canvas range [-6, 6] so uploaded data is
+  // fully visible and shares the built-in datasets' coordinate scale.
+  const xValues = toCanvasRange(normalize(numericalColumns[0]));
+  const yValues = toCanvasRange(normalize(numericalColumns[1]));
 
   // Last column is the target.
   const labelValues = numericalColumns[numericalColumns.length - 1];
@@ -218,24 +418,35 @@ for (
     });
   }
   
+  const featureNames = headers.slice(0, headers.length - 1);
+  const labelName = headers[headers.length - 1];
+
   return {
-  data,
+    data,
 
-  // ALL feature values
-  features,
+    // ALL feature values
+    features,
 
-  featureNames:
-    headers.slice(
-      0,
-      headers.length - 1
+    featureNames,
+
+    // Target values
+    labels: labelValues,
+
+    labelName,
+
+    // Outliers detected in the numeric feature columns
+    outliers: detectOutliers(
+      numericalColumns.slice(0, numericalColumns.length - 1),
+      featureNames,
+      dataRows.length
     ),
 
-  // Target values
-  labels: labelValues,
-
-  labelName:
-    headers[
-      headers.length - 1
-    ]
-};
+    // Data-quality warnings (missing labels, class imbalance, constants)
+    warnings: validateData(
+      dataRows,
+      headers,
+      numericalColumns,
+      normalizedFeatureColumns
+    )
+  };
 }
