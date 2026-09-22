@@ -542,6 +542,14 @@ d3.select("#clear-csv-button").on("click", () => {
     correlateGeometryGeneralization();
   });
 
+  d3.select("#export-model-button").on("click", () => {
+    exportModel();
+  });
+
+  d3.select("#feature-importance-button").on("click", () => {
+    updateFeatureImportanceUI();
+  });
+
   let problem = d3.select("#problem").on("change", function() {
     state.problem = problems[this.value];
     generateData();
@@ -1131,6 +1139,7 @@ function updateUI(firstStep = false) {
   d3.select("#loss-test").text(humanReadable(lossTest));
   d3.select("#iter-number").text(addCommas(zeroPad(iter)));
   lineChart.addDataPoint([lossTrain, lossTest]);
+  updateModelSummary();
 }
 
 function constructInputIds(): string[] {
@@ -2659,6 +2668,141 @@ function pearsonCorrelation(x: number[], y: number[]): {r: number, n: number} {
     return null;
   }
   return {r: cov / Math.sqrt(varX * varY), n: x.length};
+}
+
+/**
+ * Export the current model (weights, biases, config) as a JSON download.
+ * Supports reproducibility and the LearnScape Explainable-AI workflow.
+ */
+function exportModel() {
+  if (network == null) {
+    return;
+  }
+  let params = nn.getParams(network);
+  let exportData: any = {
+    model: "LearnScape-MLP",
+    timestamp: new Date().toISOString(),
+    seed: state.seed,
+    problem: getKeyFromValue(problems, state.problem),
+    activation: getKeyFromValue(activations, state.activation),
+    regularization: getKeyFromValue(regularizations, state.regularization),
+    optimizer: getKeyFromValue(nn.Optimizers, state.optimizer),
+    regularizationRate: state.regularizationRate,
+    learningRate: state.learningRate,
+    batchSize: state.batchSize,
+    percTrainData: state.percTrainData,
+    noise: state.noise,
+    networkShape: state.networkShape.slice(),
+    inputIds: constructInputIds(),
+    featureNames: csvMode() ? csvFeatureNames.slice() : constructInputIds(),
+    labelName: csvMode() ? csvLabelName : "label",
+    params: params,
+    paramCount: params.length,
+    trainSize: trainData.length,
+    testSize: testData.length,
+    lossTrain: lossTrain,
+    lossTest: lossTest,
+    iter: iter
+  };
+  let json = JSON.stringify(exportData, null, 2);
+  let blob = new Blob([json], {type: "application/json"});
+  let url = URL.createObjectURL(blob);
+  let a = document.createElement("a");
+  a.href = url;
+  a.download = "learnscape-model-" + iter + ".json";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  d3.select("#model-summary").text("Model exported (" + params.length + " params, epoch " + iter + ").");
+}
+
+/**
+ * Weight-magnitude feature importance (Explainable AI).
+ * For each input, sums absolute outgoing weights to the first hidden layer,
+ * normalized to 0-100%.
+ */
+function computeFeatureImportance(): {name: string, score: number}[] {
+  if (network == null || network.length < 2) {
+    return [];
+  }
+  let inputLayer = network[0];
+  let firstHidden = network[1];
+  let scores: {name: string, score: number}[] = [];
+  for (let i = 0; i < inputLayer.length; i++) {
+    let node = inputLayer[i];
+    let sum = 0;
+    for (let j = 0; j < node.outputs.length; j++) {
+      sum += Math.abs(node.outputs[j].weight);
+    }
+    let name: string;
+    if (csvMode()) {
+      name = csvFeatureNames[i] || node.id;
+    } else {
+      name = (INPUTS[node.id] != null && INPUTS[node.id].label != null) ?
+          INPUTS[node.id].label : node.id;
+    }
+    scores.push({name: name, score: sum});
+  }
+  let total = 0;
+  for (let i = 0; i < scores.length; i++) {
+    total += scores[i].score;
+  }
+  if (total > 0) {
+    for (let i = 0; i < scores.length; i++) {
+      scores[i].score = scores[i].score / total * 100;
+    }
+  }
+  scores.sort((a, b) => b.score - a.score);
+  return scores;
+}
+
+function updateFeatureImportanceUI() {
+  let el = d3.select("#feature-importance");
+  let bars = d3.select("#fi-bars");
+  if (el.empty() || bars.empty()) {
+    return;
+  }
+  let scores = computeFeatureImportance();
+  if (scores.length === 0) {
+    el.style("display", "none");
+    return;
+  }
+  let isVisible = el.style("display") !== "none";
+  if (isVisible) {
+    el.style("display", "none");
+    return;
+  }
+  el.style("display", "block");
+  bars.html("");
+  for (let i = 0; i < scores.length; i++) {
+    let row = bars.append("div").attr("class", "fi-bar");
+    row.append("div").attr("class", "fi-name").text(scores[i].name);
+    let track = row.append("div").attr("class", "fi-track");
+    track.append("div").attr("class", "fi-fill")
+        .style("width", scores[i].score.toFixed(1) + "%");
+    row.append("div").attr("class", "fi-value")
+        .text(scores[i].score.toFixed(1) + "%");
+  }
+}
+
+function updateModelSummary() {
+  let el = d3.select("#model-summary");
+  if (el.empty()) {
+    return;
+  }
+  if (network == null) {
+    el.text("");
+    return;
+  }
+  let params = nn.getParams(network);
+  let arch = network.map(layer => layer.length).join("→");
+  el.html(
+      "<b>Model</b> " + arch + " · " + params.length + " params · " +
+      "<b>Data</b> " + trainData.length + "/" + testData.length + " train/test · " +
+      "<b>Epoch</b> " + iter + " · " +
+      "<b>Loss</b> " + lossTrain.toFixed(4) + "/" + lossTest.toFixed(4)
+  );
 }
 
 const BUILTIN_CLASS_NAMES: {[key: string]: [string, string]} = {
