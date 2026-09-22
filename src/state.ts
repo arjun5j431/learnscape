@@ -135,7 +135,6 @@ export class State {
     {name: "sinX", type: Type.BOOLEAN},
     {name: "sinY", type: Type.BOOLEAN},
     {name: "collectStats", type: Type.BOOLEAN},
-    {name: "tutorial", type: Type.STRING},
     {name: "problem", type: Type.OBJECT, keyMap: problems},
     {name: "initZero", type: Type.BOOLEAN},
     {name: "hideText", type: Type.BOOLEAN}
@@ -149,7 +148,6 @@ export class State {
   noise = 0;
   batchSize = 10;
   discretize = false;
-  tutorial: string = null;
   percTrainData = 50;
   activation = nn.Activations.TANH;
   regularization: nn.RegularizationFunction = null;

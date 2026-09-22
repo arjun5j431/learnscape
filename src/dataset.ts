@@ -17,11 +17,17 @@ import * as d3 from 'd3';
 
 /**
  * A two dimensional example: x and y coordinates with the label.
+ *
+ * For CSV data, x/y are the two features currently plotted on the
+ * canvas (mapped to the [-6, 6] range) and `features` carries the FULL
+ * normalized [0, 1] feature vector for every column, which is what the
+ * network actually trains on.
  */
 export type Example2D = {
   x: number,
   y: number,
-  label: number
+  label: number,
+  features?: number[]
 };
 
 type Point = {

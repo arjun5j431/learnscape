@@ -5,10 +5,11 @@ import {Example2D} from "./dataset";
  * Loss landscape analyzer.
  *
  * Samples the network's loss as a function of its parameters along two
- * random, orthogonal directions in weight space (the classic Li et al.
- * approach). Produces a 2D loss grid plus derived metrics (flatness,
- * directional curvature) and projects recorded training trajectories
- * onto the same directions for overlay.
+ * orthogonal directions in weight space: the first two principal
+ * components of the recorded training trajectory when available (Li et
+ * al. style), otherwise two random directions. Produces a 2D loss grid
+ * plus derived metrics (flatness, directional curvature) and projects
+ * recorded training trajectories onto the same directions for overlay.
  */
 
 export interface LandscapeMetrics {
@@ -18,6 +19,9 @@ export interface LandscapeMetrics {
   minLoss: number;
   /** Fraction of the grid lying within 5% of the minimum loss. */
   flatness: number;
+  /** Loss band used by the flatness count (max of 5% above the minimum
+   * and 2% of the sampled loss range). */
+  flatThreshold: number;
   /** Directional curvature (2nd derivative of loss) along direction u. */
   curvatureU: number;
   /** Directional curvature (2nd derivative of loss) along direction v. */
@@ -49,6 +53,8 @@ export interface LandscapeResult {
   metrics: LandscapeMetrics;
   /** Training trajectory projected onto (u, v): [[a, b], ...]. */
   trajectory: number[][];
+  /** Loss at each projected trajectory point (for on-surface 3D plots). */
+  trajectoryLoss: number[];
   /** Epochs at which each trajectory point was recorded. */
   trajectoryEpochs: number[];
 }
@@ -78,6 +84,83 @@ function orthogonalDirection(dim: number, u: number[]): number[] {
     v.reduce((sum, value) => sum + value * value, 0)
   ) || 1;
   return v.map(value => value / norm);
+}
+
+/**
+ * Principal directions of the training trajectory: the two eigenvectors of
+ * the trajectory's covariance matrix with the largest variance. `u` is the
+ * main descent direction, `v` the second one (or a random orthogonal
+ * direction when the path is nearly one-dimensional). Returns null when
+ * the trajectory is too short or the network never moved.
+ */
+function trajectoryDirections(trajectoryParams: number[][]):
+    {u: number[], v: number[]} | null {
+  let count = trajectoryParams.length;
+  if (count < 2) {
+    return null;
+  }
+  let dim = trajectoryParams[0].length;
+  let mean: number[] = [];
+  for (let k = 0; k < dim; k++) {
+    let sum = 0;
+    for (let p = 0; p < count; p++) {
+      sum += trajectoryParams[p][k];
+    }
+    mean.push(sum / count);
+  }
+  // Covariance matrix of the centered trajectory points.
+  let cov: number[][] = [];
+  for (let i = 0; i < dim; i++) {
+    cov[i] = [];
+    for (let j = 0; j < dim; j++) {
+      let sum = 0;
+      for (let p = 0; p < count; p++) {
+        sum += (trajectoryParams[p][i] - mean[i]) *
+            (trajectoryParams[p][j] - mean[j]);
+      }
+      cov[i][j] = sum / count;
+    }
+  }
+  let decomposition = jacobiEigenDecomposition(cov);
+  let eigenvalues = decomposition.eigenvalues;
+  let eigenvectors = decomposition.eigenvectors;
+  // Index of the largest eigenvalue (highest trajectory variance).
+  let largest = 0;
+  for (let i = 1; i < eigenvalues.length; i++) {
+    if (eigenvalues[i] > eigenvalues[largest]) {
+      largest = i;
+    }
+  }
+  if (eigenvalues[largest] < 1e-12) {
+    // The network never moved during training.
+    return null;
+  }
+  let u: number[] = [];
+  for (let k = 0; k < dim; k++) {
+    u.push(eigenvectors[k][largest]);
+  }
+  // Second-largest variance direction, if the path spans two dimensions.
+  let second = -1;
+  for (let i = 0; i < eigenvalues.length; i++) {
+    if (i !== largest && (second < 0 || eigenvalues[i] >
+        eigenvalues[second])) {
+      second = i;
+    }
+  }
+  let v: number[];
+  if (second >= 0 && eigenvalues[second] > 1e-3 *
+      eigenvalues[largest]) {
+    v = [];
+    for (let k = 0; k < dim; k++) {
+      v.push(eigenvectors[k][second]);
+    }
+  } else {
+    v = orthogonalDirection(dim, u);
+  }
+  return {
+    u,
+    v
+  };
 }
 
 function dot(a: number[], b: number[]): number {
@@ -110,7 +193,12 @@ export function computeLoss(network: nn.Node[][], data: Example2D[],
 }
 
 /**
- * Samples the loss surface along two random orthogonal weight directions.
+ * Samples the loss surface along two orthogonal weight directions.
+ *
+ * When a training trajectory was recorded, the directions are the first
+ * two principal components of the trajectory (so the path lies inside the
+ * plotted plane and its end lands near the sampled minimum). Otherwise
+ * two random orthogonal directions are used.
  *
  * @param network The trained network (its current weights are the center).
  * @param data The dataset used to evaluate the loss.
@@ -125,17 +213,55 @@ export function sampleLossSurface(
   let size = gridSize || DEFAULT_GRID_SIZE;
   let center = nn.getParams(network);
   let dim = center.length;
-  let u = randomDirection(dim);
-  let v = orthogonalDirection(dim, u);
 
   let meanAbsWeight = center.reduce((sum, w) => sum + Math.abs(w), 0) /
       center.length;
-  let r = radius || Math.max(0.5, 4 * meanAbsWeight);
+  // Prefer the trajectory's principal directions: the training path then
+  // stays inside the sampled plane, so the trajectory end (the final
+  // weights) coincides with the lowest region of the surface.
+  let trajectoryDir = trajectoryDirections(trajectoryParams);
+  let u: number[];
+  let v: number[];
+  let r: number;
+  if (trajectoryDir != null && trajectoryDir.u.length === dim) {
+    u = trajectoryDir.u;
+    v = trajectoryDir.v;
+  } else {
+    u = randomDirection(dim);
+    v = orthogonalDirection(dim, u);
+  }
 
   // Subsample the data for faster evaluation.
   let evalData = data;
   if (data.length > MAX_EVAL_SAMPLES) {
     evalData = data.slice(0, MAX_EVAL_SAMPLES);
+  }
+
+  // Project the recorded trajectory onto the chosen directions, measure
+  // the loss at every point (used by the 3D on-surface overlay) and the
+  // path span (used to size the grid when PCA directions are active).
+  let trajectory: number[][] = [];
+  let trajectoryLoss: number[] = [];
+  let span = 0;
+  for (let p = 0; p < trajectoryParams.length; p++) {
+    let offset = trajectoryParams[p].map(
+      (w, k) => w - center[k]
+    );
+    let alpha = dot(offset, u);
+    let beta = dot(offset, v);
+    trajectory.push([alpha, beta]);
+    span = Math.max(span, Math.abs(alpha), Math.abs(beta));
+    nn.setParams(network, trajectoryParams[p]);
+    trajectoryLoss.push(computeLoss(network, evalData, inputFn));
+  }
+  // Restore the trained weights.
+  nn.setParams(network, center);
+
+  if (trajectoryDir != null) {
+    // The grid window must contain the whole training path.
+    r = radius || Math.max(0.5, 1.25 * span);
+  } else {
+    r = radius || Math.max(0.5, 4 * meanAbsWeight);
   }
 
   let grid: number[][] = [];
@@ -162,13 +288,16 @@ export function sampleLossSurface(
   // Restore the trained weights.
   nn.setParams(network, center);
 
-  // Project the recorded trajectory onto the same directions.
-  let trajectory: number[][] = [];
-  for (let p = 0; p < trajectoryParams.length; p++) {
-    let offset = trajectoryParams[p].map(
-      (w, k) => w - center[k]
-    );
-    trajectory.push([dot(offset, u), dot(offset, v)]);
+  let metrics = computeMetrics(network, evalData, grid, u, v, minI, minJ, r,
+      inputFn);
+  // When the trajectory end (the grid center = final weights) already
+  // lies inside the flatness band of the minimum, mark the minimum at
+  // the trajectory end so the overlay shows the training path reaching
+  // the lowest region of the surface.
+  if (trajectoryLoss.length > 0 && metrics.centerLoss <=
+      metrics.flatThreshold) {
+    minI = Math.floor((size - 1) / 2);
+    minJ = Math.floor((size - 1) / 2);
   }
 
   return {
@@ -179,8 +308,9 @@ export function sampleLossSurface(
     v,
     minI,
     minJ,
-    metrics: computeMetrics(network, evalData, grid, u, v, minI, minJ, r, inputFn),
+    metrics,
     trajectory,
+    trajectoryLoss,
     trajectoryEpochs
   };
 }
@@ -206,7 +336,7 @@ function computeMetrics(
   // A cell counts as "flat" if it is within 5% of the minimum loss. When
   // the minimum is tiny (near-zero loss), a pure relative band is
   // impossibly strict, so floor it by 2% of the sampled loss range.
-  let flatThreshold = Math.min(
+  let flatThreshold = Math.max(
     minLoss * FLATNESS_TOLERANCE,
     minLoss + 0.02 * (maxLoss - minLoss)
   );
@@ -232,6 +362,7 @@ function computeMetrics(
     centerLoss,
     minLoss,
     flatness: flatCells / totalCells,
+    flatThreshold,
     curvatureU,
     curvatureV
   };
@@ -371,13 +502,18 @@ export function computeHessianSpectrum(
 }
 
 /**
- * Jacobi eigenvalue algorithm for a real symmetric matrix. Returns the
- * eigenvalues in ascending order (the matrix is not destroyed).
+ * Jacobi eigendecomposition of a real symmetric matrix. Returns the
+ * eigenvalues together with the eigenvectors (column i of
+ * `eigenvectors` corresponds to `eigenvalues[i]`). The matrix is not
+ * destroyed.
  */
-function jacobiEigenvalues(matrix: number[][]): number[] {
+function jacobiEigenDecomposition(matrix: number[][]):
+    {eigenvalues: number[], eigenvectors: number[][]} {
   let n = matrix.length;
+  let eigenvalues: number[] = [];
+  let eigenvectors: number[][] = [];
   if (n === 0) {
-    return [];
+    return {eigenvalues, eigenvectors};
   }
   let a: number[][] = [];
   let v: number[][] = [];
@@ -425,10 +561,18 @@ function jacobiEigenvalues(matrix: number[][]): number[] {
       }
     }
   }
-  let eigenvalues: number[] = [];
   for (let i = 0; i < n; i++) {
     eigenvalues.push(a[i][i]);
   }
+  return {eigenvalues, eigenvectors: v};
+}
+
+/**
+ * Jacobi eigenvalue algorithm for a real symmetric matrix. Returns the
+ * eigenvalues in ascending order (the matrix is not destroyed).
+ */
+function jacobiEigenvalues(matrix: number[][]): number[] {
+  let eigenvalues = jacobiEigenDecomposition(matrix).eigenvalues;
   eigenvalues.sort((x, y) => x - y);
   return eigenvalues;
 }

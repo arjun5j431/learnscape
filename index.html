@@ -205,6 +205,22 @@ limitations under the License.
   </button>
 
   <p id="csv-status"></p>
+
+  <div id="csv-suggestion" class="csv-suggestion" style="display:none">
+    <span id="csv-suggestion-text"></span>
+    <button id="csv-suggestion-apply" class="basic-button" type="button">
+      Apply
+    </button>
+  </div>
+
+  <div id="csv-axis-row" class="csv-axis-row" style="display:none">
+    <label for="csv-axis-x">X axis feature</label>
+    <select id="csv-axis-x"></select>
+    <label for="csv-axis-y">Y axis feature</label>
+    <select id="csv-axis-y"></select>
+    <span class="csv-axis-note">The network trains on ALL features;
+      the other features are held at their mean in this 2D view.</span>
+  </div>
 </div>
       </div>
       <div>
@@ -309,6 +325,7 @@ limitations under the License.
         </div>
         <div id="linechart"></div>
       </div>
+      <div id="data-legend" class="data-legend"></div>
       <div id="heatmap"></div>
       <div style="float:left;margin-top:20px">
         <div style="display:flex; align-items:center;">
@@ -320,9 +337,11 @@ limitations under the License.
           <svg width="150" height="30" id="colormap">
             <defs>
               <linearGradient id="gradient" x1="0%" y1="100%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#f59322" stop-opacity="1"></stop>
-                <stop offset="50%" stop-color="#e8eaeb" stop-opacity="1"></stop>
-                <stop offset="100%" stop-color="#0877bd" stop-opacity="1"></stop>
+                <stop offset="0%" stop-color="#d7191c" stop-opacity="1"></stop>
+                <stop offset="25%" stop-color="#fdae61" stop-opacity="1"></stop>
+                <stop offset="50%" stop-color="#f7f7f7" stop-opacity="1"></stop>
+                <stop offset="75%" stop-color="#abd9e9" stop-opacity="1"></stop>
+                <stop offset="100%" stop-color="#2c7bb6" stop-opacity="1"></stop>
               </linearGradient>
             </defs>
             <g class="core" transform="translate(3, 0)">
@@ -396,7 +415,7 @@ limitations under the License.
       <div id="landscape-insight" class="landscape-insight"></div>
       <div id="landscape-stats" class="landscape-stats"></div>
       <div class="landscape-legend">
-        <span class="legend-label">Low loss</span>
+        <span class="legend-label">Good weights</span>
         <svg width="160" height="12">
           <defs>
             <linearGradient id="loss-gradient" x1="0%" y1="0%" x2="100%" y2="0%">
@@ -407,7 +426,7 @@ limitations under the License.
           </defs>
           <rect width="160" height="12" fill="url('#loss-gradient')"></rect>
         </svg>
-        <span class="legend-label">High loss</span>
+        <span class="legend-label">Bad weights</span>
         <span class="legend-range">(<span id="legend-min">--</span> to
           <span id="legend-max">--</span>)</span>
       </div>
@@ -420,7 +439,7 @@ limitations under the License.
           </div>
         </div>
         <div>
-          <h5>3D map - height = error</h5>
+          <h5>3D map - peaks = bad, valleys = good</h5>
           <div class="canvas-wrap">
             <canvas id="landscape-3d-canvas" width="400" height="400"></canvas>
             <div class="loss-readout" id="loss-readout"></div>
@@ -431,6 +450,114 @@ limitations under the License.
           </div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Server Training -->
+  <div id="server-training-panel" class="l--page">
+    <div class="column">
+      <h4>
+        <span>Server Training (Dedicated Backend)</span>
+      </h4>
+      <div class="landscape-guide">
+        <h5>Why a backend?</h5>
+        <p>
+          The playground above is limited to two input features drawn on a
+          2D canvas. Real datasets (like the housing data in
+          <code>Test_Data/</code>) have many columns, categorical values and
+          regression targets. This panel sends your CSV to the dedicated
+          Node.js backend (<code>server/server.js</code>, port 3001), which
+          preprocesses <b>all</b> columns, lets you pick the target column,
+          and trains the same hand-rolled network with SGD / Momentum / Adam
+          on the server.
+        </p>
+        <ul>
+          <li><b>All columns</b> become network inputs (categorical values
+            are encoded, missing cells are mean-filled, each feature is
+            normalized to [0, 1]).</li>
+          <li>Classification targets are mapped to -1/+1; regression
+            targets are normalized for training and un-normalized for the
+            reported metrics.</li>
+          <li>Results: per-epoch train/test loss curves, metrics
+            (accuracy/precision/recall/F1 or MSE/RMSE/MAE/R²), sample
+            predictions, and the same outlier / data-quality reports as the
+            CSV upload above.</li>
+        </ul>
+      </div>
+      <div class="server-training-upload">
+        <input type="file" id="server-csv-file" accept=".csv" />
+        <button id="server-load-csv" class="basic-button" type="button">
+          Load CSV
+        </button>
+        <button id="server-clear-csv" class="basic-button" type="button">
+          Clear
+        </button>
+      </div>
+      <p id="server-csv-status" class="landscape-status"></p>
+      <div id="server-suggestion" class="server-suggestion"
+        style="display:none"></div>
+      <div id="server-config" class="server-config" style="display:none">
+        <div class="server-config-row">
+          <label for="server-target-column">Target column</label>
+          <select id="server-target-column"></select>
+        </div>
+        <div class="server-config-row">
+          <label for="server-problem">Problem type</label>
+          <select id="server-problem">
+            <option value="classification">Classification</option>
+            <option value="regression">Regression</option>
+          </select>
+        </div>
+        <div class="server-config-row">
+          <label for="server-layers">Hidden layers</label>
+          <input id="server-layers" value="4,2" type="text"
+            title="Comma-separated layer sizes, e.g. 4,2" />
+        </div>
+        <div class="server-config-row">
+          <label for="server-activation">Activation</label>
+          <select id="server-activation">
+            <option value="tanh">Tanh</option>
+            <option value="relu">ReLU</option>
+            <option value="sigmoid">Sigmoid</option>
+            <option value="linear">Linear</option>
+          </select>
+        </div>
+        <div class="server-config-row">
+          <label for="server-optimizer">Optimizer</label>
+          <select id="server-optimizer">
+            <option value="sgd">SGD</option>
+            <option value="momentum">Momentum</option>
+            <option value="adam" selected>Adam</option>
+          </select>
+        </div>
+        <div class="server-config-row">
+          <label for="server-lr">Learning rate</label>
+          <input id="server-lr" value="0.01" type="number" step="0.001"
+            min="0.000001" />
+        </div>
+        <div class="server-config-row">
+          <label for="server-batch">Batch size</label>
+          <input id="server-batch" value="32" type="number" min="1" />
+        </div>
+        <div class="server-config-row">
+          <label for="server-epochs">Epochs</label>
+          <input id="server-epochs" value="100" type="number" min="1"
+            max="2000" />
+        </div>
+        <div class="server-config-row">
+          <label for="server-train-ratio">Train %</label>
+          <input id="server-train-ratio" value="80" type="number" min="10"
+            max="95" />
+        </div>
+      </div>
+      <div class="landscape-controls">
+        <button id="server-train-button" class="mdl-button mdl-js-button
+            mdl-button--raised mdl-button--colored">
+          Train on server
+        </button>
+      </div>
+      <p id="server-status" class="landscape-status"></p>
+      <div id="server-results" class="server-results"></div>
     </div>
   </div>
 
@@ -519,7 +646,5 @@ limitations under the License.
     </div>
   </footer>
   <script src="bundle.js"></script>
-  <!-- Google analytics -->
-  <script src="analytics.js"></script>
 </body>
 </html>

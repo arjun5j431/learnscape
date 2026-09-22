@@ -141,6 +141,38 @@ test("CSV upload loads data, reports samples and clears again",
   expect(errors).toEqual([]);
 });
 
+test("regression CSV colors points across the label range",
+    async ({page}) => {
+  await gotoApp(page);
+
+  // Spread regression labels: the heatmap must NOT clamp them all to
+  // one color (the color domain follows the label range).
+  const csv = ["x,y,price"];
+  for (let i = 0; i < 30; i++) {
+    csv.push([i % 6 - 3, Math.floor(i / 6) - 2, i * 3.5].join(","));
+  }
+  const buffer = Buffer.from(csv.join("\n"));
+  await page.locator("#csv-file").setInputFiles({
+    name: "reg.csv",
+    mimeType: "text/csv",
+    buffer
+  });
+  await page.locator("#load-csv-button").click();
+  await page.locator("#problem").selectOption("regression");
+
+  // Discretize is meaningless for regression outputs; it must be off.
+  await expect(page.locator("#discretize")).toBeDisabled();
+  await expect(page.locator("#discretize")).not.toBeChecked();
+
+  const distinct = await page.evaluate(() => {
+    const fills = Array.from(
+      document.querySelectorAll("#heatmap g.train circle"))
+      .map(c => getComputedStyle(c).fill);
+    return new Set(fills).size;
+  });
+  expect(distinct).toBeGreaterThan(3);
+});
+
 test("CSV upload flags outliers in the status line", async ({page}) => {
   await gotoApp(page);
 

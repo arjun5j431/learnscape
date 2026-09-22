@@ -10,6 +10,20 @@ Severity guide: **Critical** (broken/misleading behavior in the CSV feature),
 
 ---
 
+## Round 2 (Aug 2026): all-features CSV training + colorful 2D viz
+
+| # | Fix | What was done |
+|---|-----|---------------|
+| 22 | Network trains on first 2 columns only | Network now trains on **ALL** CSV columns: `Example2D.features` (normalized [0,1]) attached per point in `preprocessCSV`; `constructInput(x, y, point?)` returns `point.features` in CSV mode (boundary grid = partial dependence: plotted axes vary, rest at `csvFeatureMeans`); `constructInputIds()` returns `f0..fN`; every training/loss/landscape/auto-tune/correlate call site passes the point |
+| 23 | No way to pick plotted features | `#csv-axis-x`/`#csv-axis-y` dropdowns (populated from `csvFeatureNames`); `refreshCsvPlotData()` re-derives point x/y from the selected axes; `HeatMap.setAxisLabels()` shows the feature names on the canvas axes; swap-guard keeps the two axes distinct |
+| 24 | No problem-type suggestion | `suggestProblemType()` (target distinct-value count, ≤30 → classification) + `#csv-suggestion` box with one-click Apply that switches `state.problem`, regenerates and re-maps labels |
+| 25 | Drab gray/orange palette | RdYlBu diverging palette everywhere: `viz.ts` boundary shades, `colorScale` (weights/bias/thumbnails), `#gradient` def, data-legend swatches |
+| 26 | CSV crash: `reduceMatrix` on undefined | `updateDecisionBoundary`/`updateSingleNodeBoundary` now fill boundaries for ALL input-layer canvas ids (all `INPUTS` keys in built-in mode — incl. disabled toggles — or all `fN` in CSV mode), fixing "Cannot read properties of undefined (reading 'length')" at load |
+| 27 | Label mappers dropped `features` | `mapLabelsToBinary`/`mapLabelsToUnit` preserve `point.features` |
+| — | New E2E coverage | `playwrite_test/csv-features.spec.js` (multi-feature training, axis switching, landscape on CSV, suggestion apply) wired into `testMatch` |
+
+---
+
 ## Fix Log (most → least critical, sequential)
 
 | # | Fix | What was done |

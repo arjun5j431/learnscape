@@ -170,8 +170,74 @@ export function mapLabelsToBinary(points: Example2D[]): Example2D[] {
   return points.map(point => ({
     x: point.x,
     y: point.y,
-    label: point.label === maxLabel ? 1 : -1
+    label: point.label === maxLabel ? 1 : -1,
+    features: point.features
   }));
+}
+
+/**
+ * Min-max normalizes labels to the [0, 1] range (used for regression
+ * CSVs). The network's LINEAR output is naturally bounded to roughly
+ * [0, 1] for normalized targets, and the heatmap colors points and the
+ * decision boundary on a shared scale. Constant labels map to 0.5
+ * (neutral).
+ */
+export function mapLabelsToUnit(points: Example2D[]): Example2D[] {
+  if (points.length === 0) {
+    return points;
+  }
+
+  let min = points[0].label;
+  let max = points[0].label;
+  points.forEach(point => {
+    min = Math.min(min, point.label);
+    max = Math.max(max, point.label);
+  });
+
+  if (max === min) {
+    return points.map(point => ({
+      x: point.x,
+      y: point.y,
+      label: 0.5,
+      features: point.features
+    }));
+  }
+
+  return points.map(point => ({
+    x: point.x,
+    y: point.y,
+    label: (point.label - min) / (max - min),
+    features: point.features
+  }));
+}
+
+/**
+ * Suggests whether a dataset is a classification or a regression
+ * problem based on the number of distinct target values. Targets with
+ * few distinct values (including encoded categorical labels) are
+ * classification; targets with many distinct numeric values are
+ * regression. Mirrors the backend's threshold.
+ */
+export function suggestProblemType(labels: number[]): {
+    problem: string, reason: string} {
+  const distinct: {[key: number]: boolean} = {};
+  labels.forEach(label => {
+    distinct[label] = true;
+  });
+  const count = Object.keys(distinct).length;
+  const REGRESSION_MIN_DISTINCT = 30;
+  if (count <= REGRESSION_MIN_DISTINCT) {
+    return {
+      problem: "classification",
+      reason: "the target has " + count + " distinct value" +
+          (count === 1 ? "" : "s") + " - classify the groups"
+    };
+  }
+  return {
+    problem: "regression",
+    reason: "the target has " + count + " distinct values - predict " +
+        "a continuous number"
+  };
 }
 
 /**
@@ -414,7 +480,10 @@ for (
     data.push({
       x: xValues[i],
       y: yValues[i],
-      label: labelValues[i]
+      label: labelValues[i],
+      // FULL feature vector (all columns except the label, normalized
+      // to [0, 1]); this is what the network trains on.
+      features: features[i]
     });
   }
   

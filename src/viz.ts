@@ -12,9 +12,101 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
-
 import {Example2D} from "./dataset";
 import * as d3 from 'd3';
+
+type DataPoint = {
+  x: number;
+  y: number[];
+};
+
+/**
+ * A multi-series line chart that allows you to append new data points
+ * as data becomes available.
+ */
+export class AppendingLineChart {
+  private numLines: number;
+  private data: DataPoint[] = [];
+  private svg;
+  private xScale;
+  private yScale;
+  private paths;
+  private lineColors: string[];
+
+  private minY = Number.MAX_VALUE;
+  private maxY = Number.MIN_VALUE;
+
+  constructor(container, lineColors: string[]) {
+    this.lineColors = lineColors;
+    this.numLines = lineColors.length;
+    let node = container.node() as HTMLElement;
+    let totalWidth = node.offsetWidth;
+    let totalHeight = node.offsetHeight;
+    let margin = {top: 2, right: 0, bottom: 2, left: 2};
+    let width = totalWidth - margin.left - margin.right;
+    let height = totalHeight - margin.top - margin.bottom;
+
+    this.xScale = d3.scale.linear()
+      .domain([0, 0])
+      .range([0, width]);
+
+    this.yScale = d3.scale.linear()
+      .domain([0, 0])
+      .range([height, 0]);
+
+    this.svg = container.append("svg")
+      .attr("width", width + margin.left + margin.right)
+      .attr("height", height + margin.top + margin.bottom)
+      .append("g")
+        .attr("transform", `translate(${margin.left},${margin.top})`);
+
+    this.paths = new Array(this.numLines);
+    for (let i = 0; i < this.numLines; i++) {
+      this.paths[i] = this.svg.append("path")
+        .attr("class", "line")
+        .style({
+          "fill": "none",
+          "stroke": lineColors[i],
+          "stroke-width": "1.5px"
+        });
+    }
+  }
+
+  reset() {
+    this.data = [];
+    this.redraw();
+    this.minY = Number.MAX_VALUE;
+    this.maxY = Number.MIN_VALUE;
+  }
+
+  addDataPoint(dataPoint: number[]) {
+    if (dataPoint.length !== this.numLines) {
+      throw Error("Length of dataPoint must equal number of lines");
+    }
+    dataPoint.forEach(y => {
+      this.minY = Math.min(this.minY, y);
+      this.maxY = Math.max(this.maxY, y);
+    });
+
+    this.data.push({x: this.data.length + 1, y: dataPoint});
+    this.redraw();
+  }
+
+  private redraw() {
+    // Adjust the x and y domain.
+    this.xScale.domain([1, this.data.length]);
+    this.yScale.domain([this.minY, this.maxY]);
+    // Adjust all the <path> elements (lines).
+    let getPathMap = (lineIndex: number) => {
+      return d3.svg.line<{x: number, y:number}>()
+      .x(d => this.xScale(d.x))
+      .y(d => this.yScale(d.y[lineIndex]));
+    };
+    for (let i = 0; i < this.numLines; i++) {
+      this.paths[i].datum(this.data).attr("d", getPathMap(i));
+    }
+  }
+}
 
 export interface HeatMapSettings {
   [key: string]: any;
@@ -39,8 +131,11 @@ export class HeatMap {
   private yScale;
   private numSamples: number;
   private color;
+  private colors: string[];
   private canvas;
   private svg;
+  private xAxis;
+  private yAxis;
 
   constructor(
       width: number, numSamples: number, xDomain: [number, number],
@@ -65,21 +160,21 @@ export class HeatMap {
       .domain(yDomain)
       .range([height - 2 * padding, 0]);
 
-    // Get a range of colors.
-    let tmpScale = d3.scale.linear<string, number>()
-        .domain([0, .5, 1])
-        .range(["#f59322", "#e8eaeb", "#0877bd"])
+    // Get a range of colors (a diverging red → yellow → white →
+    // light-blue → dark-blue scale, so low/high output values and the
+    // classification boundary are much easier to tell apart).
+    let tmpScale = d3.scale.linear<string, string>()
+        .domain([0, .25, .5, .75, 1])
+        .range(["#d7191c", "#fdae61", "#f7f7f7", "#abd9e9", "#2c7bb6"])
         .clamp(true);
     // Due to numerical error, we need to specify
     // d3.range(0, end + small_epsilon, step)
     // in order to guarantee that we will have end/step entries with
     // the last element being equal to end.
-    let colors = d3.range(0, 1 + 1E-9, 1 / NUM_SHADES).map(a => {
+    this.colors = d3.range(0, 1 + 1E-9, 1 / NUM_SHADES).map(a => {
       return tmpScale(a);
     });
-    this.color = d3.scale.quantize()
-                     .domain([-1, 1])
-                     .range(colors);
+    this.setColorDomain([-1, 1]);
 
     container = container.append("div")
       .style({
@@ -115,24 +210,64 @@ export class HeatMap {
     }
 
     if (this.settings.showAxes) {
-      let xAxis = d3.svg.axis()
+      this.xAxis = d3.svg.axis()
         .scale(this.xScale)
         .orient("bottom");
 
-      let yAxis = d3.svg.axis()
+      this.yAxis = d3.svg.axis()
         .scale(this.yScale)
         .orient("right");
 
       this.svg.append("g")
         .attr("class", "x axis")
         .attr("transform", `translate(0,${height - 2 * padding})`)
-        .call(xAxis);
+        .call(this.xAxis);
 
       this.svg.append("g")
         .attr("class", "y axis")
         .attr("transform", "translate(" + (width - 2 * padding) + ",0)")
-        .call(yAxis);
+        .call(this.yAxis);
     }
+  }
+
+  /**
+   * Replaces the numeric axis ticks with the plotted feature's name
+   * (shown once at the center tick). Pass null to restore numeric ticks.
+   */
+  setAxisLabels(xLabel: string, yLabel: string): void {
+    if (!this.settings.showAxes || this.svg == null) {
+      return;
+    }
+    if (xLabel != null) {
+      this.xAxis.tickFormat((d: number) => (d === 0) ? xLabel : "");
+    } else {
+      this.xAxis.tickFormat(null);
+    }
+    if (yLabel != null) {
+      this.yAxis.tickFormat((d: number) => (d === 0) ? yLabel : "");
+    } else {
+      this.yAxis.tickFormat(null);
+    }
+    this.svg.select("g.x.axis").call(this.xAxis);
+    this.svg.select("g.y.axis").call(this.yAxis);
+  }
+
+  /**
+   * Re-targets the data/boundary color scale to a different domain.
+   * Classification uses [-1, 1]; regression uses the actual label range
+   * (built-in datasets emit [-1, 1] or [0, 1] labels, CSV regression
+   * labels are normalized to [0, 1] by the caller).
+   */
+  setColorDomain(domain: [number, number]): void {
+    let min = Math.min(domain[0], domain[1]);
+    let max = Math.max(domain[0], domain[1]);
+    if (max === min) {
+      min -= 1;
+      max += 1;
+    }
+    this.color = d3.scale.quantize()
+                     .domain([min, max])
+                     .range(this.colors);
   }
 
   updateTestPoints(points: Example2D[]): void {

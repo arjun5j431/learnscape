@@ -27,7 +27,7 @@ in the code, nothing hidden behind a framework.
 - **Live training loop** — play/pause/step controls, train/test loss curves,
   decision boundary heatmap, per-neuron activation view
 - **Weight inspection** — hover any connection or bias to see its value;
-  network weights are exported via `getOutputWeights()`
+  network weights are inspected via the weight/biasing UI
 
 ### Custom datasets (the new stuff)
 - **CSV upload** — bring your own data via `#csv-file` file input
@@ -99,11 +99,10 @@ in the code, nothing hidden behind a framework.
 │             ▼                          ▼                            │
 │  ┌─────────────────────────┐   ┌─────────────────────────────────┐  │
 │  │  VIZ COMPONENTS         │   │  LOSS LANDSCAPE ENGINE          │  │
-│  │  src/heatmap.ts         │   │  src/losslandscape.ts           │  │
-│  │    HeatMap class,       │   │   sampleLossSurface() — 40×40    │  │
-│  │    reduceMatrix()       │   │   grid over 2 random orthogonal  │  │
-│  │  src/linechart.ts       │   │   weight directions, metrics,    │  │
-│  │    AppendingLineChart   │   │   trajectory projection          │  │
+│  │  src/viz.ts             │   │  src/losslandscape.ts           │  │
+│  │    HeatMap, reduceMatrix│   │   sampleLossSurface() — 40×40    │  │
+│  │    AppendingLineChart   │   │   weight directions, metrics,    │  │
+│  │                         │   │   trajectory projection          │  │
 │  │                         │   │  3D: three ^0.128.0 (src/three.d.ts)│  │
 │  └─────────────────────────┘   └─────────────────────────────────┘  │
 │                                                                     │
@@ -179,19 +178,21 @@ feature1,feature2,label        ← header row (required)
 | --- | --- |
 | Header | Required; column names become `featureNames` / `labelName` |
 | Minimum | 3 columns: 2 features + 1 label |
-| X/Y plot | **First two columns** are plotted on the data canvas (auto-scaled to fill it) |
+| X/Y plot | **Any two columns** can be plotted on the data canvas — pick them with the X/Y axis dropdowns under the upload control (auto-scaled to fill it) |
 | Label | **Last column** is the target. For classification, labels are automatically mapped to **-1/+1** (largest value → +1, rest → -1) to match the playground's tanh output and color scale |
 | Numeric columns | Passed through, then normalized to [0, 1] |
 | Categorical columns | Encoded 0, 1, 2… in first-seen order (e.g. `red→0`) |
 | Missing values | Numeric → column mean; categorical → `"Unknown"` |
 | Row width | Every row must have the same column count as the header, or loading fails with a clear error |
 | Size limit | Files up to 5 MB |
+| Problem type | After loading, a suggestion box proposes **Classification** or **Regression** based on the target's distinct-value count (one click applies it) |
 | Clear | Use the **Clear CSV** button (or click any built-in dataset thumbnail) to go back to the built-in datasets |
 | Sample | `test.csv` in the repo root (x, y, label — 8 rows) |
 
-> ⚠️ **Current limitation**: only the first two columns reach the network as
-> `x`/`y` inputs. `PreprocessedData.features` (all columns) is fully computed
-> but not yet consumed — see Roadmap.
+The network trains on **all** feature columns (one input node per column). The
+2D heatmap is a *partial-dependence view*: the two plotted features vary
+across the canvas while every other feature is held at its column mean, so
+the boundary always reflects the full multi-column model.
 
 ---
 
@@ -234,8 +235,7 @@ npm run build
 
 ```
 npm run build
- ├─ prep        → copyfiles analytics.js dist
- │               concat material.min.js + seedrandom.min.js → dist/lib.js
+ ├─ prep        → concat material.min.js + seedrandom.min.js → dist/lib.js
  ├─ build-js    → browserify src/playground.ts -p [tsify] | uglifyjs → dist/bundle.js
  ├─ build-css   → concat material.min.css + styles.css → dist/bundle.css
  └─ build-html  → copyfiles index.html dist
@@ -270,12 +270,11 @@ playground/
 │   │                     #   + outlier detection (median/MAD z-scores)
 │   ├── state.ts          # global UI state + dataset/activation registries
 │   │                     #   (incl. optimizer registry)
-│   ├── losslandscape.ts  # ★ loss-surface sampling, metrics, trajectory
-│   ├── heatmap.ts        # decision-boundary heatmap (HeatMap, reduceMatrix)
-│   ├── linechart.ts      # loss curves (AppendingLineChart)
+│   ├── losslandscape.ts  # ★ loss-surface sampling, metrics, Hessian spectrum
+│   ├── viz.ts            # d3 viz: decision-boundary heatmap (HeatMap,
+│   │                     #   reduceMatrix) + loss curves (AppendingLineChart)
 │   ├── seedrandom.d.ts   # ambient types for Math.seedrandom
 │   └── three.d.ts        # ambient `declare module "three"` (r128 ships no types)
-├── backup/               # pre-customization snapshots (excluded from build)
 ├── test.csv              # sample CSV for the upload feature
 ├── dist/                 # generated build output (gitignored)
 └── AGENTS.md             # agent working notes — read before editing code
@@ -289,8 +288,8 @@ playground/
 | `oneStep()` | One training epoch: forward → backprop → weights update (optimizer-aware) |
 | `generateData()` | Picks generator — or uses `csvData` when a CSV is loaded |
 | `constructInput(x, y)` | Builds network input vector from enabled feature toggles |
-| `getOutputWeights()` | Exports all `Link.weight` values |
 | `computeLandscape()` | Samples + renders the 2D/3D loss surface (via `losslandscape.ts`) |
+| `correlateGeometryGeneralization()` | Trains 6 runs; Pearson r of λmax vs. generalization gap |
 | `autoTune()` | Silent lr × batch grid search; applies best config |
 | `reset()` | Rebuilds the network from current state (resets optimizer state) |
 

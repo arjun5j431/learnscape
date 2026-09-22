@@ -14,7 +14,7 @@ limitations under the License.
 ==============================================================================*/
 
 import * as nn from "./nn";
-import {HeatMap, reduceMatrix} from "./heatmap";
+import {HeatMap, reduceMatrix, AppendingLineChart} from "./viz";
 import {
   State,
   datasets,
@@ -26,10 +26,11 @@ import {
   Problem
 } from "./state";
 import {Example2D, shuffle} from "./dataset";
-import {preprocessCSV, mapLabelsToBinary} from "./preprocessing";
-import {AppendingLineChart} from "./linechart";
+import {preprocessCSV, mapLabelsToBinary, mapLabelsToUnit,
+    suggestProblemType} from "./preprocessing";
 import {sampleLossSurface, LandscapeResult, computeHessianSpectrum,
-  HessianSpectrum} from "./losslandscape";
+    HessianSpectrum} from "./losslandscape";
+import {initServerTrainingPanel} from "./backend";
 import * as THREE from "three";
 import * as d3 from 'd3';
 
@@ -108,7 +109,6 @@ class Player {
     } else {
       this.isPlaying = true;
       if (iter === 0) {
-        simulationStarted();
       }
       this.play();
     }
@@ -168,12 +168,25 @@ let linkWidthScale = d3.scale.linear()
   .clamp(true);
 let colorScale = d3.scale.linear<string, number>()
                      .domain([-1, 0, 1])
-                     .range(["#f59322", "#e8eaeb", "#0877bd"])
+                     .range(["#d7191c", "#f7f7f7", "#2c7bb6"])
                      .clamp(true);
 let iter = 0;
 let trainData: Example2D[] = [];
 let testData: Example2D[] = [];
 let csvData: Example2D[] = [];
+// Raw (label-unmapped) CSV points; the mapping to -1/+1 (classification)
+// or [0, 1] (regression) is re-applied in generateData() so switching the
+// problem type after a CSV upload re-colors the data correctly.
+let csvRawData: Example2D[] = [];
+// Full CSV metadata: every column is a network input (the two features
+// currently plotted on the canvas are chosen with the axis dropdowns).
+let csvFeatureNames: string[] = [];
+let csvLabelName = "";
+// Per-column means of the normalized [0, 1] features; the 2D boundary
+// holds the non-plotted features at these values (partial dependence).
+let csvFeatureMeans: number[] = [];
+let csvAxisX = 0;
+let csvAxisY = 1;
 let network: nn.Node[][] = null;
 let lossTrain = 0;
 let lossTest = 0;
@@ -228,13 +241,11 @@ let pickMinJ = 0;
 function makeGUI() {
   d3.select("#reset-button").on("click", () => {
     reset();
-    userHasInteracted();
     d3.select("#play-pause-button");
   });
 
   d3.select("#play-pause-button").on("click", function () {
     // Change the button's content.
-    userHasInteracted();
     player.playOrPause();
   });
 
@@ -244,16 +255,13 @@ function makeGUI() {
 
   d3.select("#next-step-button").on("click", () => {
     player.pause();
-    userHasInteracted();
     if (iter === 0) {
-      simulationStarted();
     }
     oneStep();
   });
 
   d3.select("#data-regen-button").on("click", () => {
     generateData();
-    parametersChanged = true;
   });
  d3.select("#load-csv-button").on("click", () => {
   const input = document.getElementById("csv-file") as HTMLInputElement;
@@ -283,21 +291,45 @@ function makeGUI() {
 
       const result = preprocessCSV(csvText);
 
-      // Classification expects -1/+1 labels (tanh output, color scale
-      // [-1, 0, 1], discretize threshold at 0).
-      let data = result.data;
-      const isClassification = state.problem === Problem.CLASSIFICATION;
-      if (isClassification) {
-        data = mapLabelsToBinary(data);
+      // Store the full CSV metadata: the network trains on ALL feature
+      // columns; the two canvas axes are chosen with the dropdowns.
+      csvFeatureNames = result.featureNames;
+      csvLabelName = result.labelName;
+      csvAxisX = 0;
+      csvAxisY = 1;
+      // Raw (label-unmapped) CSV points; the mapping to -1/+1
+      // (classification) or [0, 1] (regression) is re-applied in
+      // generateData() so switching the problem type after upload
+      // re-maps and re-colors the data.
+      csvRawData = result.data;
+      // Per-column means of the normalized features, used to hold the
+      // non-plotted features fixed in the 2D boundary view.
+      csvFeatureMeans = [];
+      let featureCount = result.featureNames.length;
+      for (let f = 0; f < featureCount; f++) {
+        let sum = 0;
+        csvRawData.forEach(point => {
+          sum += point.features[f];
+        });
+        csvFeatureMeans.push(sum / csvRawData.length);
       }
-      csvData = data;
+      refreshCsvPlotData();
+      populateCsvAxisControls();
+
+      const isClassification = state.problem === Problem.CLASSIFICATION;
+      csvData = isClassification ?
+          mapLabelsToBinary(csvRawData) : mapLabelsToUnit(csvRawData);
 
       let statusMessage =
           "Loaded " +
           csvData.length +
           " samples from " +
           file.name +
-          (isClassification ? " (labels mapped to -1/+1)" : "") +
+          " (" + featureCount + " feature" +
+          (featureCount === 1 ? "" : "s") +
+          ", target '" + csvLabelName + "'). " +
+          (isClassification ? "Labels mapped to -1/+1" :
+              "Labels normalized to [0,1]") +
           (result.outliers != null && result.outliers.length > 0 ?
               ". " + result.outliers.length + " outlier" +
               (result.outliers.length === 1 ? "" : "s") +
@@ -307,8 +339,10 @@ function makeGUI() {
       }
       d3.select("#csv-status").text(statusMessage);
 
+      showCsvSuggestion(result.labels);
+
       // Shuffles, splits into train/test, updates the heatmap and
-      // rebuilds the network.
+      // rebuilds the network (now with one input per CSV column).
       generateData();
       reset();
 
@@ -322,12 +356,41 @@ function makeGUI() {
 });
 
 d3.select("#clear-csv-button").on("click", () => {
-  csvData = [];
-  d3.select("#csv-status")
-    .text("CSV data cleared. Using built-in datasets.");
-  generateData();
-  reset();
+  clearCsvState();
 });
+
+  d3.select("#csv-axis-x").on("change", function() {
+    if (!csvMode()) {
+      return;
+    }
+    let newX = parseInt(this.value, 10);
+    if (newX === csvAxisY) {
+      // Keep the two plotted features distinct: swap instead.
+      csvAxisY = csvAxisX;
+      d3.select("#csv-axis-y").property("value", "" + csvAxisY);
+    }
+    csvAxisX = newX;
+    refreshCsvPlotData();
+    populateCsvAxisControls();
+    generateData();
+    reset();
+  });
+
+  d3.select("#csv-axis-y").on("change", function() {
+    if (!csvMode()) {
+      return;
+    }
+    let newY = parseInt(this.value, 10);
+    if (newY === csvAxisX) {
+      csvAxisX = csvAxisY;
+      d3.select("#csv-axis-x").property("value", "" + csvAxisX);
+    }
+    csvAxisY = newY;
+    refreshCsvPlotData();
+    populateCsvAxisControls();
+    generateData();
+    reset();
+  });
   let dataThumbnails = d3.selectAll("canvas[data-dataset]");
   dataThumbnails.on("click", function() {
     let newDataset = datasets[this.dataset.dataset];
@@ -337,12 +400,7 @@ d3.select("#clear-csv-button").on("click", () => {
     state.dataset =  newDataset;
     dataThumbnails.classed("selected", false);
     d3.select(this).classed("selected", true);
-    csvData = [];
-    d3.select("#csv-status")
-      .text("CSV data cleared. Using built-in datasets.");
-    generateData();
-    parametersChanged = true;
-    reset();
+    clearCsvState();
   });
 
   let datasetKey = getKeyFromValue(datasets, state.dataset);
@@ -359,12 +417,7 @@ d3.select("#clear-csv-button").on("click", () => {
     state.regDataset =  newDataset;
     regDataThumbnails.classed("selected", false);
     d3.select(this).classed("selected", true);
-    csvData = [];
-    d3.select("#csv-status")
-      .text("CSV data cleared. Using built-in datasets.");
-    generateData();
-    parametersChanged = true;
-    reset();
+    clearCsvState();
   });
 
   let regDatasetKey = getKeyFromValue(regDatasets, state.regDataset);
@@ -378,7 +431,6 @@ d3.select("#clear-csv-button").on("click", () => {
     }
     state.networkShape[state.numHiddenLayers] = 2;
     state.numHiddenLayers++;
-    parametersChanged = true;
     reset();
   });
 
@@ -388,14 +440,12 @@ d3.select("#clear-csv-button").on("click", () => {
     }
     state.numHiddenLayers--;
     state.networkShape.splice(state.numHiddenLayers);
-    parametersChanged = true;
     reset();
   });
 
   let showTestData = d3.select("#show-test-data").on("change", function() {
     state.showTestData = this.checked;
     state.serialize();
-    userHasInteracted();
     heatMap.updateTestPoints(state.showTestData ? testData : []);
   });
   // Check/uncheck the checkbox according to the current state.
@@ -404,17 +454,16 @@ d3.select("#clear-csv-button").on("click", () => {
   let discretize = d3.select("#discretize").on("change", function() {
     state.discretize = this.checked;
     state.serialize();
-    userHasInteracted();
     updateUI();
   });
-  // Check/uncheck the checbox according to the current state.
+  // Check/uncheck the checkbox according to the current state.
   discretize.property("checked", state.discretize);
+  updateDiscretizeControl();
 
   let percTrain = d3.select("#percTrainData").on("input", function() {
     state.percTrainData = +this.value;
     d3.select("label[for='percTrainData'] .value").text(this.value);
     generateData();
-    parametersChanged = true;
     reset();
   });
   percTrain.property("value", state.percTrainData);
@@ -424,7 +473,6 @@ d3.select("#clear-csv-button").on("click", () => {
     state.noise = +this.value;
     d3.select("label[for='noise'] .value").text(this.value);
     generateData();
-    parametersChanged = true;
     reset();
   });
   let currentMax = parseInt(noise.property("max"));
@@ -443,7 +491,6 @@ d3.select("#clear-csv-button").on("click", () => {
   let batchSize = d3.select("#batchSize").on("input", function() {
     state.batchSize = +this.value;
     d3.select("label[for='batchSize'] .value").text(this.value);
-    parametersChanged = true;
     reset();
   });
   batchSize.property("value", state.batchSize);
@@ -451,7 +498,6 @@ d3.select("#clear-csv-button").on("click", () => {
 
   let activationDropdown = d3.select("#activations").on("change", function() {
     state.activation = activations[this.value];
-    parametersChanged = true;
     reset();
   });
   activationDropdown.property("value",
@@ -460,15 +506,12 @@ d3.select("#clear-csv-button").on("click", () => {
   let learningRate = d3.select("#learningRate").on("change", function() {
     state.learningRate = +this.value;
     state.serialize();
-    userHasInteracted();
-    parametersChanged = true;
   });
   learningRate.property("value", state.learningRate);
 
   let regularDropdown = d3.select("#regularizations").on("change",
       function() {
     state.regularization = regularizations[this.value];
-    parametersChanged = true;
     reset();
   });
   regularDropdown.property("value",
@@ -476,14 +519,12 @@ d3.select("#clear-csv-button").on("click", () => {
 
   let regularRate = d3.select("#regularRate").on("change", function() {
     state.regularizationRate = +this.value;
-    parametersChanged = true;
     reset();
   });
   regularRate.property("value", state.regularizationRate);
 
   let optimizerDropdown = d3.select("#optimizer").on("change", function() {
     state.optimizer = nn.Optimizers[this.value];
-    parametersChanged = true;
     reset();
   });
   optimizerDropdown.property("value",
@@ -505,8 +546,8 @@ d3.select("#clear-csv-button").on("click", () => {
     state.problem = problems[this.value];
     generateData();
     drawDatasetThumbnails();
-    parametersChanged = true;
     reset();
+    updateDiscretizeControl();
   });
   problem.property("value", getKeyFromValue(problems, state.problem));
 
@@ -590,10 +631,14 @@ function drawNode(cx: number, cy: number, nodeId: string, isInput: boolean,
       width: RECT_SIZE,
       height: RECT_SIZE,
     });
-  let activeOrNotClass = state[nodeId] ? "active" : "inactive";
+  let activeOrNotClass = "active";
+  if (isInput && !csvMode()) {
+    activeOrNotClass = state[nodeId] ? "active" : "inactive";
+  }
   if (isInput) {
-    let label = INPUTS[nodeId].label != null ?
-        INPUTS[nodeId].label : nodeId;
+    let label = csvMode() ?
+        (csvFeatureNames[featureIndexFromId(nodeId)] || nodeId) :
+        (INPUTS[nodeId].label != null ? INPUTS[nodeId].label : nodeId);
     // Draw the input label.
     let text = nodeGroup.append("text").attr({
       class: "main-label",
@@ -668,10 +713,11 @@ function drawNode(cx: number, cy: number, nodeId: string, isInput: boolean,
       heatMap.updateBackground(boundary[nn.getOutputNode(network).id],
           state.discretize);
     });
-  if (isInput) {
+  if (isInput && !csvMode()) {
+    // Built-in inputs can be toggled on/off; CSV inputs are always on
+    // (every column is a feature).
     div.on("click", function() {
       state[nodeId] = !state[nodeId];
-      parametersChanged = true;
       reset();
     });
     div.style("cursor", "pointer");
@@ -722,7 +768,8 @@ function drawNetwork(network: nn.Node[][]): void {
 
   // Draw the input layer separately.
   let cx = RECT_SIZE / 2 + 50;
-  let nodeIds = Object.keys(INPUTS);
+  let nodeIds = csvMode() ?
+      network[0].map(node => node.id) : Object.keys(INPUTS);
   let maxY = nodeIndexScale(nodeIds.length);
   nodeIds.forEach((nodeId, i) => {
     let cy = nodeIndexScale(i) + RECT_SIZE / 2;
@@ -825,7 +872,6 @@ function addPlusMinusControl(x: number, layerIdx: number) {
           return;
         }
         state.networkShape[i]++;
-        parametersChanged = true;
         reset();
       })
     .append("i")
@@ -840,7 +886,6 @@ function addPlusMinusControl(x: number, layerIdx: number) {
           return;
         }
         state.networkShape[i]--;
-        parametersChanged = true;
         reset();
       })
     .append("i")
@@ -945,15 +990,19 @@ function drawLink(
  * matrix of the outputs of the network for each input in the grid respectively.
  */
 function updateDecisionBoundary(network: nn.Node[][], firstTime: boolean) {
+  // Input-layer canvas ids: every built-in feature toggle (enabled or
+  // not) in built-in mode, every CSV column otherwise.
+  let inputNodeIds = csvMode() ?
+      network[0].map(node => node.id) : Object.keys(INPUTS);
   if (firstTime) {
     boundary = {};
     nn.forEachNode(network, true, node => {
       boundary[node.id] = new Array(DENSITY);
     });
-    // Go through all predefined inputs.
-    for (let nodeId in INPUTS) {
+    // Go through all input-layer nodes.
+    inputNodeIds.forEach(nodeId => {
       boundary[nodeId] = new Array(DENSITY);
-    }
+    });
   }
   let xScale = d3.scale.linear().domain([0, DENSITY - 1]).range(xDomain);
   let yScale = d3.scale.linear().domain([DENSITY - 1, 0]).range(xDomain);
@@ -964,10 +1013,10 @@ function updateDecisionBoundary(network: nn.Node[][], firstTime: boolean) {
       nn.forEachNode(network, true, node => {
         boundary[node.id][i] = new Array(DENSITY);
       });
-      // Go through all predefined inputs.
-      for (let nodeId in INPUTS) {
+      // Go through all input-layer nodes.
+      inputNodeIds.forEach(nodeId => {
         boundary[nodeId][i] = new Array(DENSITY);
-      }
+      });
     }
     for (j = 0; j < DENSITY; j++) {
       // 1 for points inside the circle, and 0 for points outside the circle.
@@ -979,10 +1028,10 @@ function updateDecisionBoundary(network: nn.Node[][], firstTime: boolean) {
         boundary[node.id][i][j] = node.output;
       });
       if (firstTime) {
-        // Go through all predefined inputs.
-        for (let nodeId in INPUTS) {
-          boundary[nodeId][i][j] = INPUTS[nodeId].f(x, y);
-        }
+        // Go through all input-layer nodes.
+        inputNodeIds.forEach(nodeId => {
+          boundary[nodeId][i][j] = inputFeatureValue(nodeId, x, y);
+        });
       }
     }
   }
@@ -1005,7 +1054,11 @@ function updateSingleNodeBoundary(network: nn.Node[][], nodeId: string) {
       nodeRef = node;
     }
   });
-  let inputFeature = INPUTS[nodeId];
+  // Input-layer nodes show their feature value over the canvas (for CSV
+  // inputs: the plotted features vary, the rest sit at their mean).
+  let isInputNode = csvMode() ?
+      (network[0].some(node => node.id === nodeId)) :
+      (INPUTS[nodeId] != null);
 
   let xScale = d3.scale.linear().domain([0, DENSITY - 1]).range(xDomain);
   let yScale = d3.scale.linear().domain([DENSITY - 1, 0]).range(xDomain);
@@ -1019,8 +1072,8 @@ function updateSingleNodeBoundary(network: nn.Node[][], nodeId: string) {
       let y = yScale(j);
       let input = constructInput(x, y);
       nn.forwardProp(network, input);
-      if (inputFeature != null) {
-        boundary[nodeId][i][j] = inputFeature.f(x, y);
+      if (isInputNode) {
+        boundary[nodeId][i][j] = inputFeatureValue(nodeId, x, y);
       } else if (nodeRef != null) {
         boundary[nodeId][i][j] = nodeRef.output;
       }
@@ -1035,7 +1088,7 @@ function getLoss(network: nn.Node[][], dataPoints: Example2D[]): number {
   let loss = 0;
   for (let i = 0; i < dataPoints.length; i++) {
     let dataPoint = dataPoints[i];
-    let input = constructInput(dataPoint.x, dataPoint.y);
+    let input = constructInput(dataPoint.x, dataPoint.y, dataPoint);
     let output = nn.forwardProp(network, input);
     loss += nn.Errors.SQUARE.error(output, dataPoint.label);
   }
@@ -1081,6 +1134,15 @@ function updateUI(firstStep = false) {
 }
 
 function constructInputIds(): string[] {
+  if (csvMode()) {
+    // Every CSV column is an input; ids are "f0", "f1", ... with the
+    // display names kept in csvFeatureNames.
+    let ids: string[] = [];
+    for (let i = 0; i < csvFeatureNames.length; i++) {
+      ids.push("f" + i);
+    }
+    return ids;
+  }
   let result: string[] = [];
   for (let inputName in INPUTS) {
     if (state[inputName]) {
@@ -1090,7 +1152,67 @@ function constructInputIds(): string[] {
   return result;
 }
 
-function constructInput(x: number, y: number): number[] {
+/** True when an uploaded CSV is active (overrides the built-in datasets). */
+function csvMode(): boolean {
+  return csvRawData.length > 0;
+}
+
+/** Maps a normalized [0, 1] feature value onto the [-6, 6] canvas. */
+function normToCanvas(value: number): number {
+  return value * 2 * 6 - 6;
+}
+
+/** Maps a canvas coordinate back to the normalized [0, 1] feature scale. */
+function canvasToNorm(value: number): number {
+  return (value + 6) / 12;
+}
+
+/** Index of a CSV input node id ("fN" -> N), or -1 for non-CSV ids. */
+function featureIndexFromId(nodeId: string): number {
+  if (nodeId.length > 1 && nodeId.charAt(0) === "f") {
+    let index = parseInt(nodeId.substring(1), 10);
+    if (isFinite(index)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Value of an input-layer node over the canvas. For built-in inputs this
+ * is the feature function (x, y, x^2, ...). For CSV inputs it is the
+ * normalized feature value: the two plotted features vary with the
+ * cursor, every other feature is held at its column mean.
+ */
+function inputFeatureValue(nodeId: string, x: number, y: number): number {
+  if (csvMode()) {
+    let index = featureIndexFromId(nodeId);
+    if (index === csvAxisX) {
+      return canvasToNorm(x);
+    }
+    if (index === csvAxisY) {
+      return canvasToNorm(y);
+    }
+    return (index >= 0 && index < csvFeatureMeans.length) ?
+        csvFeatureMeans[index] : 0;
+  }
+  return INPUTS[nodeId] != null ? INPUTS[nodeId].f(x, y) : 0;
+}
+
+function constructInput(x: number, y: number, point?: Example2D): number[] {
+  if (csvMode()) {
+    // Training/evaluation: use the point's full feature vector.
+    if (point != null && point.features != null &&
+        point.features.length > 0) {
+      return point.features.slice();
+    }
+    // Boundary grid: partial dependence over the two plotted features,
+    // all other features fixed at their column means.
+    let input = csvFeatureMeans.slice();
+    input[csvAxisX] = canvasToNorm(x);
+    input[csvAxisY] = canvasToNorm(y);
+    return input;
+  }
   let input: number[] = [];
   for (let inputName in INPUTS) {
     if (state[inputName]) {
@@ -1100,12 +1222,90 @@ function constructInput(x: number, y: number): number[] {
   return input;
 }
 
+/**
+ * Re-derives the plotted x/y of every raw CSV point from the currently
+ * selected axis features (normalized [0, 1] -> [-6, 6] canvas range).
+ */
+function refreshCsvPlotData() {
+  if (csvRawData.length === 0) {
+    return;
+  }
+  csvRawData.forEach(point => {
+    point.x = normToCanvas(point.features[csvAxisX]);
+    point.y = normToCanvas(point.features[csvAxisY]);
+  });
+}
+
+/** Fills the X/Y axis dropdowns with the CSV feature names. */
+function populateCsvAxisControls() {
+  let xSelect = d3.select("#csv-axis-x");
+  let ySelect = d3.select("#csv-axis-y");
+  xSelect.html("");
+  ySelect.html("");
+  csvFeatureNames.forEach((name, i) => {
+    xSelect.append("option").attr("value", "" + i).text(name);
+    ySelect.append("option").attr("value", "" + i).text(name);
+  });
+  xSelect.property("value", "" + csvAxisX);
+  ySelect.property("value", "" + csvAxisY);
+  d3.select("#csv-axis-row").style("display", "block");
+  heatMap.setAxisLabels(csvFeatureNames[csvAxisX], csvFeatureNames[csvAxisY]);
+}
+
+/**
+ * Shows the suggested problem type (classification vs regression) with a
+ * one-click Apply button, based on the target's distinct-value count.
+ */
+function showCsvSuggestion(labels: number[]) {
+  let suggestion = suggestProblemType(labels);
+  let box = d3.select("#csv-suggestion");
+  let currentKey = getKeyFromValue(problems, state.problem);
+  if (currentKey === suggestion.problem) {
+    // The user is already on the suggested problem type.
+    box.style("display", "none");
+    return;
+  }
+  box.style("display", "block");
+  d3.select("#csv-suggestion-text").html(
+    "<b>Suggested problem: " +
+    (suggestion.problem === "classification" ?
+        "Classification" : "Regression") +
+    "</b> - " + suggestion.reason + "."
+  );
+  d3.select("#csv-suggestion-apply").on("click", () => {
+    state.problem = problems[suggestion.problem];
+    d3.select("#problem").property("value", suggestion.problem);
+    generateData();
+    reset();
+    updateDiscretizeControl();
+    box.style("display", "none");
+  });
+}
+
+/** Drops the loaded CSV and restores the built-in datasets. */
+function clearCsvState() {
+  csvData = [];
+  csvRawData = [];
+  csvFeatureNames = [];
+  csvLabelName = "";
+  csvFeatureMeans = [];
+  csvAxisX = 0;
+  csvAxisY = 1;
+  d3.select("#csv-axis-row").style("display", "none");
+  d3.select("#csv-suggestion").style("display", "none");
+  heatMap.setAxisLabels(null, null);
+  d3.select("#csv-status")
+    .text("CSV data cleared. Using built-in datasets.");
+  generateData();
+  reset();
+}
+
 function oneStep(): void {
   iter++;
   let gradNormSum = 0;
   let gradCount = 0;
   trainData.forEach((point, i) => {
-    let input = constructInput(point.x, point.y);
+    let input = constructInput(point.x, point.y, point);
     nn.forwardProp(network, input);
     nn.backProp(network, point.label, nn.Errors.SQUARE);
     gradNormSum += nn.getGradientNorm(network);
@@ -1128,26 +1328,10 @@ function oneStep(): void {
   updateUI();
 }
 
-export function getOutputWeights(network: nn.Node[][]): number[] {
-  let weights: number[] = [];
-  for (let layerIdx = 0; layerIdx < network.length - 1; layerIdx++) {
-    let currentLayer = network[layerIdx];
-    for (let i = 0; i < currentLayer.length; i++) {
-      let node = currentLayer[i];
-      for (let j = 0; j < node.outputs.length; j++) {
-        let output = node.outputs[j];
-        weights.push(output.weight);
-      }
-    }
-  }
-  return weights;
-}
-
 function reset(onStartup=false) {
   lineChart.reset();
   state.serialize();
   if (!onStartup) {
-    userHasInteracted();
   }
   player.pause();
 
@@ -1171,6 +1355,7 @@ function reset(onStartup=false) {
   // A new network invalidates any previously computed landscape.
   landscapeResult = null;
   hessianSpectrum = null;
+  correlationResult = null;
   clearLandscapeCanvases();
   updateLandscapeStats();
   lossTrain = getLoss(network, trainData);
@@ -1197,9 +1382,9 @@ function computeLandscape() {
       }
       landscapeResult = sampleLossSurface(
         network, data, trajectoryParams, trajectoryEpochs, 40, undefined,
-        (point) => constructInput(point.x, point.y));
+        (point) => constructInput(point.x, point.y, point));
       hessianSpectrum = computeHessianSpectrum(network, data,
-        (point) => constructInput(point.x, point.y));
+        (point) => constructInput(point.x, point.y, point));
       renderLossSurface2D();
       renderLossSurface3D();
       updateLandscapeStats();
@@ -1218,6 +1403,17 @@ function computeLandscape() {
     landscapeComputing = false;
   }, 30);
 }
+function statCard(icon: string, name: string, value: string, desc: string,
+    anim: string, delay: number): string {
+  return "<div class='landscape-stat'>" +
+      "<div class='stat-head'>" +
+      "<span class='stat-icon anim-" + anim + "' style='animation-delay:" +
+      delay.toFixed(1) + "s'>" + icon + "</span>" +
+      "<span class='stat-name'>" + name + "</span></div>" +
+      "<span class='stat-value'>" + value + "</span>" +
+      "<div class='stat-desc'>" + desc + "</div></div>";
+}
+
 function updateLandscapeStats() {
   let el = d3.select("#landscape-stats");
   if (landscapeResult == null) {
@@ -1230,71 +1426,70 @@ function updateLandscapeStats() {
   }
   let m = landscapeResult.metrics;
   let gap = lossTest - lossTrain;
-  let hessianRows = "";
+  let delay = 0;
+  let cards: string[] = [];
+  cards.push(statCard("\u{1F3AF}", "Center loss", m.centerLoss.toFixed(4),
+      "How wrong the network is right now. Lower is better.", "pulse",
+      delay));
+  delay = Math.min(delay + 0.2, 1.6);
+  cards.push(statCard("\u{1F3C6}", "Min loss (grid)", m.minLoss.toFixed(4),
+      "The best answer found anywhere on this map.", "glow", delay));
+  delay = Math.min(delay + 0.2, 1.6);
+  cards.push(statCard("\u{1F33E}", "Flat basin %",
+      (100 * m.flatness).toFixed(1) + "%",
+      "Share of the map that is flat and forgiving. Higher = more room " +
+      "for error.", "float", delay));
+  delay = Math.min(delay + 0.2, 1.6);
+  cards.push(statCard("\u{1F4C8}", "Curvature u", m.curvatureU.toFixed(4),
+      "How steep the valley is along one direction.", "wiggle", delay));
+  delay = Math.min(delay + 0.2, 1.6);
+  cards.push(statCard("\u{1F4C9}", "Curvature v", m.curvatureV.toFixed(4),
+      "How steep the valley is along the other direction.", "wiggle",
+      delay));
+  delay = Math.min(delay + 0.2, 1.6);
+  cards.push(statCard("\u{1F3C3}", "Grad norm (last epoch)",
+      gradientNorm.toFixed(4),
+      "How fast the network was still changing at the end of training. " +
+      "Near 0 = it has finished learning.", "dash", delay));
+  delay = Math.min(delay + 0.2, 1.6);
+  cards.push(statCard("\u{1F4DA}", "Train loss", lossTrain.toFixed(4),
+      "Error on the data it practiced on.", "bounce", delay));
+  delay = Math.min(delay + 0.2, 1.6);
+  cards.push(statCard("\u{1F4DD}", "Test loss", lossTest.toFixed(4),
+      "Error on new data it never saw. This is the one that matters.",
+      "bounce", delay));
+  delay = Math.min(delay + 0.2, 1.6);
+  cards.push(statCard("\u{1F9E9}", "Generalization gap", gap.toFixed(4),
+      "The difference between the two errors above. A big gap means it " +
+      "memorized the training data instead of learning.", "dash", delay));
+  delay = Math.min(delay + 0.2, 1.6);
+  cards.push(statCard("\u{1F6E4}", "Trajectory points",
+      "" + landscapeResult.trajectory.length,
+      "Steps shown by the white path on the map.", "pulse", delay));
   if (hessianSpectrum != null) {
-    hessianRows =
-      "<div class='landscape-stat' title='Largest eigenvalue of the loss " +
-        "Hessian at the trained weights. Higher means a sharper minimum " +
-        "(Keskar et al. sharpness), which usually generalizes worse.'>" +
-        "<span>Hessian &lambda;max</span>" +
-        hessianSpectrum.lambdaMax.toFixed(4) + "</div>" +
-      "<div class='landscape-stat' title='Smallest eigenvalue of the loss " +
-        "Hessian. Near zero means at least one direction is (almost) flat.'>" +
-        "<span>Hessian &lambda;min</span>" +
-        hessianSpectrum.lambdaMin.toFixed(4) + "</div>" +
-      "<div class='landscape-stat' title='Mean eigenvalue = trace / " +
-        "parameter count. Average sharpness of the minimum.'>" +
-        "<span>Hessian &lambda;mean</span>" +
-        hessianSpectrum.lambdaMean.toFixed(4) + "</div>";
+    delay = Math.min(delay + 0.2, 1.6);
+    cards.push(statCard("\u{26F0}\u{FE0F}", "Hessian \u03BBmax",
+        hessianSpectrum.lambdaMax.toFixed(4),
+        "How sharp the steepest peak is. Lower = wider, safer minimum.",
+        "bounce", delay));
+    delay = Math.min(delay + 0.2, 1.6);
+    cards.push(statCard("\u{1F573}\u{FE0F}", "Hessian \u03BBmin",
+        hessianSpectrum.lambdaMin.toFixed(4),
+        "The flattest direction. Near 0 = you can wiggle the weights " +
+        "without hurting results.", "glow", delay));
+    delay = Math.min(delay + 0.2, 1.6);
+    cards.push(statCard("\u{2696}\u{FE0F}", "Hessian \u03BBmean",
+        hessianSpectrum.lambdaMean.toFixed(4),
+        "Average sharpness of the whole minimum.", "wiggle", delay));
   }
-  let correlationRows = "";
   if (correlationResult != null) {
-    correlationRows =
-      "<div class='landscape-stat' title='Pearson correlation between " +
-        "Hessian &lambda;max and the generalization gap (test - train " +
-        "loss) across " + correlationResult.n + " training runs. Negative " +
-        "means sharper minima generalize worse, the classic finding.'>" +
-        "<span>Geometry&harr;generalization r</span>" +
-        correlationResult.r.toFixed(3) + "</div>";
+    delay = Math.min(delay + 0.2, 1.6);
+    cards.push(statCard("\u{1F517}", "Geometry\u2194generalization r",
+        correlationResult.r.toFixed(3),
+        "Connection between sharpness and overfitting across " +
+        correlationResult.n + " training runs.", "float", delay));
   }
-  el.html(
-    "<div class='landscape-stat' title='Loss of the trained network at its " +
-        "current weights (the center of the plot). Lower is better.'>" +
-        "<span>Center loss</span>" + m.centerLoss.toFixed(4) + "</div>" +
-    "<div class='landscape-stat' title='Lowest loss found anywhere on the " +
-        "sampled surface.'><span>Min loss (grid)</span>" +
-        m.minLoss.toFixed(4) + "</div>" +
-    "<div class='landscape-stat' title='Share of the sampled area that is " +
-        "within 5% of the minimum loss. A high percentage means the optimum " +
-        "sits in a flat, forgiving region.'><span>Flat basin %</span>" +
-        (100 * m.flatness).toFixed(1) + "%</div>" +
-    "<div class='landscape-stat' title='How sharply the loss bends along " +
-        "direction u. High values mean a steep valley.'>" +
-        "<span>Curvature u</span>" + m.curvatureU.toFixed(4) + "</div>" +
-    "<div class='landscape-stat' title='How sharply the loss bends along " +
-        "direction v. High values mean a steep valley.'>" +
-        "<span>Curvature v</span>" + m.curvatureV.toFixed(4) + "</div>" +
-    "<div class='landscape-stat' title='Mean squared gradient magnitude at " +
-        "the end of training. Near zero means the optimizer has converged.'>" +
-        "<span>Grad norm (last epoch)</span>" +
-        gradientNorm.toFixed(4) + "</div>" +
-    "<div class='landscape-stat' title='Average squared error on the " +
-        "training data. Lower is better.'><span>Train loss</span>" +
-        lossTrain.toFixed(4) + "</div>" +
-    "<div class='landscape-stat' title='Average squared error on held-out " +
-        "test data. Lower is better.'><span>Test loss</span>" +
-        lossTest.toFixed(4) + "</div>" +
-    "<div class='landscape-stat' title='Test loss minus training loss. A " +
-        "big gap means the network memorizes the training data " +
-        "(overfitting).'><span>Generalization gap</span>" +
-        gap.toFixed(4) + "</div>" +
-    "<div class='landscape-stat' title='How many training epochs were " +
-        "recorded for the white trajectory line.'>" +
-        "<span>Trajectory points</span>" +
-        landscapeResult.trajectory.length + "</div>" +
-    hessianRows +
-    correlationRows
-  );
+  el.html(cards.join(""));
 }
 
 function updateLandscapeLegend() {
@@ -1372,9 +1567,9 @@ function updateLandscapeInsight() {
         "training (" + lossTrain.toFixed(4) + ") and test (" +
         lossTest.toFixed(4) + ") error are both low";
     lead = "<b>Solved.</b> Training reached the valley floor and " +
-        genNote + ". The valley is narrow along these random directions " +
-        "(" + (100 * m.flatness).toFixed(0) + "%), which is typical for " +
-        "networks with many parameters.";
+        genNote + ". The valley is narrow along the training path " +
+        "directions (" + (100 * m.flatness).toFixed(0) + "%), which is " +
+        "typical for networks with many parameters.";
   } else {
     level = "train";
     badge = "Still improving";
@@ -1920,7 +2115,7 @@ function renderSoftware3D() {
   let vTip = projectSoftware(0, radius * 0.95, 0, cyr, syr, cxr, sxr, f, scale);
   ctx.fillText("u", uTip[0] + offX + 4, uTip[1] + offY - 4);
   ctx.fillText("v", vTip[0] + offX + 4, vTip[1] + offY - 4);
-  ctx.fillText("height = loss", canvas.width - 96, 16);
+  ctx.fillText("taller = worse", 8, 16);
 
   // Height reference stems from the floor up to the surface.
   ctx.strokeStyle = "rgba(0,0,0,0.14)";
@@ -2116,13 +2311,16 @@ function renderLossSurface3D() {
   });
   meshGroup.add(new THREE.Mesh(geometry, material));
 
-  // Trajectory projected onto the alpha-beta plane (z slightly above 0).
+  // Training trajectory: the white polyline now rides on the surface
+  // (z = loss at each point) so the descent into the basin is visible.
   if (result.trajectory.length > 1) {
     let tPositions = new Float32Array(result.trajectory.length * 3);
     for (let p = 0; p < result.trajectory.length; p++) {
       tPositions[p * 3] = result.trajectory[p][0];
       tPositions[p * 3 + 1] = result.trajectory[p][1];
-      tPositions[p * 3 + 2] = 0.15;
+      let tz = (result.trajectoryLoss != null && max > min) ?
+          (result.trajectoryLoss[p] - min) / (max - min) * zRange : 0.15;
+      tPositions[p * 3 + 2] = Math.max(0, Math.min(zRange, tz));
     }
     let trajectoryGeometry = new THREE.BufferGeometry();
     trajectoryGeometry.setAttribute("position",
@@ -2144,18 +2342,25 @@ function renderLossSurface3D() {
   centerSphere.position.set(0, 0, centerZ);
   meshGroup.add(centerSphere);
   if (result.trajectory.length > 1) {
+    let trajStartZ = (result.trajectoryLoss != null && max > min) ?
+        (result.trajectoryLoss[0] - min) / (max - min) * zRange : 0.15;
+    let trajEndZ = (result.trajectoryLoss != null && max > min) ?
+        (result.trajectoryLoss[result.trajectoryLoss.length - 1] - min) /
+        (max - min) * zRange : 0.15;
     let startSphere = new THREE.Mesh(
         new THREE.SphereGeometry(0.07, 16, 16),
         new THREE.MeshBasicMaterial({color: 0x00ff88}));
     startSphere.position.set(result.trajectory[0][0],
-        result.trajectory[0][1], 0.15);
+        result.trajectory[0][1],
+        Math.max(0, Math.min(zRange, trajStartZ)));
     meshGroup.add(startSphere);
     let endSphere = new THREE.Mesh(
         new THREE.SphereGeometry(0.07, 16, 16),
         new THREE.MeshBasicMaterial({color: 0xffffff}));
     endSphere.position.set(
         result.trajectory[result.trajectory.length - 1][0],
-        result.trajectory[result.trajectory.length - 1][1], 0.15);
+        result.trajectory[result.trajectory.length - 1][1],
+        Math.max(0, Math.min(zRange, trajEndZ)));
     meshGroup.add(endSphere);
   }
   let minAlpha = -result.radius +
@@ -2183,10 +2388,14 @@ function renderLossSurface3D() {
   meshGroup.add(ring);
   if (result.trajectory.length > 1) {
     let endP = result.trajectory[result.trajectory.length - 1];
+    let connStartZ = (result.trajectoryLoss != null && max > min) ?
+        (result.trajectoryLoss[result.trajectoryLoss.length - 1] - min) /
+        (max - min) * zRange : 0.15;
+    connStartZ = Math.max(0, Math.min(zRange, connStartZ));
     let connPositions = new Float32Array(6);
     connPositions[0] = endP[0];
     connPositions[1] = endP[1];
-    connPositions[2] = 0.15;
+    connPositions[2] = connStartZ;
     connPositions[3] = minAlpha;
     connPositions[4] = minBeta;
     connPositions[5] = minZ + 0.02;
@@ -2243,16 +2452,20 @@ function autoTune() {
   let best: {lr: number, batch: number, testLoss: number} = null;
 
   let evaluate = (net: nn.Node[][]): number => {
-    if (testData.length === 0) {
+    // Prefer the test set; fall back to the training set when the user
+    // split 100% to training (otherwise every trial would score 0 and
+    // the "best" config would be arbitrary).
+    let data = (testData.length > 0) ? testData : trainData;
+    if (data.length === 0) {
       return 0;
     }
     let loss = 0;
-    for (let i = 0; i < testData.length; i++) {
-      let point = testData[i];
-      let output = nn.forwardProp(net, constructInput(point.x, point.y));
+    for (let i = 0; i < data.length; i++) {
+      let point = data[i];
+      let output = nn.forwardProp(net, constructInput(point.x, point.y, point));
       loss += nn.Errors.SQUARE.error(output, point.label);
     }
-    return loss / testData.length;
+    return loss / data.length;
   };
 
   let runNextTrial = () => {
@@ -2271,7 +2484,9 @@ function autoTune() {
       d3.select("label[for='batchSize'] .value").text(state.batchSize);
       status.text(
         "Best: lr=" + best.lr + ", batch=" + best.batch +
-        ", test loss=" + best.testLoss.toFixed(4) + "."
+        ", test loss=" + best.testLoss.toFixed(4) +
+        (testData.length === 0 ?
+            " (evaluated on the training set - train % is 100)" : "") + "."
       );
       tuningInProgress = false;
       return;
@@ -2292,7 +2507,7 @@ function autoTune() {
     let step = 0;
     for (let epoch = 0; epoch < epochsPerTrial; epoch++) {
       trainData.forEach((point, i) => {
-        let input = constructInput(point.x, point.y);
+        let input = constructInput(point.x, point.y, point);
         nn.forwardProp(net, input);
         nn.backProp(net, point.label, nn.Errors.SQUARE);
         if ((i + 1) % batch === 0) {
@@ -2345,7 +2560,7 @@ function correlateGeometryGeneralization() {
     let loss = 0;
     for (let i = 0; i < data.length; i++) {
       let point = data[i];
-      let output = nn.forwardProp(net, constructInput(point.x, point.y));
+      let output = nn.forwardProp(net, constructInput(point.x, point.y, point));
       loss += nn.Errors.SQUARE.error(output, point.label);
     }
     return loss / data.length;
@@ -2389,7 +2604,7 @@ function correlateGeometryGeneralization() {
     let step = 0;
     for (let epoch = 0; epoch < epochsPerTrial; epoch++) {
       trainData.forEach((point, i) => {
-        let input = constructInput(point.x, point.y);
+        let input = constructInput(point.x, point.y, point);
         nn.forwardProp(net, input);
         nn.backProp(net, point.label, nn.Errors.SQUARE);
         if ((i + 1) % batch === 0) {
@@ -2402,7 +2617,7 @@ function correlateGeometryGeneralization() {
     let trainLoss = evaluateLoss(net, trainData);
     let testLoss = evaluateLoss(net, testData);
     let spectrum = computeHessianSpectrum(net, trainData,
-        (point) => constructInput(point.x, point.y));
+        (point) => constructInput(point.x, point.y, point));
     if (spectrum == null) {
       status.text("Hessian skipped: parameter count too large.");
       correlateInProgress = false;
@@ -2444,6 +2659,72 @@ function pearsonCorrelation(x: number[], y: number[]): {r: number, n: number} {
     return null;
   }
   return {r: cov / Math.sqrt(varX * varY), n: x.length};
+}
+
+const BUILTIN_CLASS_NAMES: {[key: string]: [string, string]} = {
+  circle: ["Inside the circle", "Outside the circle"],
+  xor: ["Same signs", "Opposite signs"],
+  gauss: ["Top-right blob", "Bottom-left blob"],
+  spiral: ["First arm", "Second arm"]
+};
+
+/**
+ * Legend for the data points on the heatmap: explains what the blue and
+ * orange dots mean, using the actual classes of the loaded dataset.
+ */
+function updateDataLegend() {
+  let el = d3.select("#data-legend");
+  if (el.empty()) {
+    return;
+  }
+  if (state.problem === Problem.REGRESSION) {
+    el.html(
+      "<div class='legend-entry'>" +
+        "<svg class='legend-swatch' width='90' height='10'>" +
+          "<rect width='90' height='10' fill='url(#gradient)'></rect>" +
+        "</svg>" +
+        "<span>Low value</span>" +
+        "<span class='legend-arrow'>&rarr;</span>" +
+        "<span>High value</span>" +
+      "</div>"
+    );
+    return;
+  }
+  let blueName: string;
+  let orangeName: string;
+  if (csvRawData.length > 0) {
+    let values: number[] = [];
+    csvRawData.forEach(p => {
+      if (values.indexOf(p.label) < 0) {
+        values.push(p.label);
+      }
+    });
+    values.sort((a, b) => a - b);
+    let maxValue = values[values.length - 1];
+    let others = values.slice(0, values.length - 1);
+    blueName = "class " + maxValue;
+    orangeName = (others.length <= 1) ? "class " + others[0] :
+        "any other class";
+  } else {
+    let key = getKeyFromValue(datasets, state.dataset);
+    let names = BUILTIN_CLASS_NAMES[key] || ["Blue class", "Orange class"];
+    blueName = names[0];
+    orangeName = names[1];
+  }
+  el.html(
+    "<div class='legend-entry'>" +
+      "<svg class='legend-swatch' width='12' height='12'>" +
+        "<circle cx='6' cy='6' r='5' fill='#2c7bb6'></circle>" +
+      "</svg>" +
+      "<span>" + blueName + "</span>" +
+    "</div>" +
+    "<div class='legend-entry'>" +
+      "<svg class='legend-swatch' width='12' height='12'>" +
+        "<circle cx='6' cy='6' r='5' fill='#d7191c'></circle>" +
+      "</svg>" +
+      "<span>" + orangeName + "</span>" +
+    "</div>"
+  );
 }
 
 function drawDatasetThumbnails() {
@@ -2508,7 +2789,6 @@ function hideControls() {
     input.on("change", function() {
       state.setHideProperty(id, !this.checked);
       state.serialize();
-      userHasInteracted();
       d3.select(".hide-controls-link")
         .attr("href", window.location.href);
     });
@@ -2520,12 +2800,25 @@ function hideControls() {
     .attr("href", window.location.href);
 }
 
+/**
+ * Discretize (threshold at 0) only makes sense for classification
+ * outputs in [-1, 1]; regression outputs are [0, 1]-ish and would
+ * flatten to a single color.
+ */
+function updateDiscretizeControl() {
+  let isRegression = state.problem === Problem.REGRESSION;
+  d3.select("#discretize").property("disabled", isRegression);
+  if (isRegression) {
+    d3.select("#discretize").property("checked", false);
+    state.discretize = false;
+  }
+}
+
 function generateData(firstTime = false) {
   if (!firstTime) {
     // Change the seed.
     state.seed = Math.random().toFixed(5);
     state.serialize();
-    userHasInteracted();
   }
   Math.seedrandom(state.seed);
   let numSamples = (state.problem === Problem.REGRESSION) ?
@@ -2534,6 +2827,10 @@ function generateData(firstTime = false) {
       state.dataset : state.regDataset;
   let data: Example2D[];
 
+if (csvRawData.length > 0) {
+  csvData = (state.problem === Problem.CLASSIFICATION) ?
+      mapLabelsToBinary(csvRawData) : mapLabelsToUnit(csvRawData);
+}
 if (csvData.length > 0) {
   data = [...csvData];
 } else {
@@ -2549,38 +2846,28 @@ if (csvData.length > 0) {
   }
   trainData = data.slice(0, splitIndex);
   testData = data.slice(splitIndex);
+  // Target the heatmap color scale at the actual label range so points
+  // and the decision boundary are visible for arbitrary CSV targets
+  // (classification keeps [-1, 1]; regression follows the label range).
+  if (state.problem === Problem.CLASSIFICATION) {
+    heatMap.setColorDomain([-1, 1]);
+  } else {
+    let labelMin = data.length > 0 ? data[0].label : 0;
+    let labelMax = data.length > 0 ? data[0].label : 1;
+    data.forEach(point => {
+      labelMin = Math.min(labelMin, point.label);
+      labelMax = Math.max(labelMax, point.label);
+    });
+    heatMap.setColorDomain([labelMin, labelMax]);
+  }
   heatMap.updatePoints(trainData);
   heatMap.updateTestPoints(state.showTestData ? testData : []);
-}
-
-let firstInteraction = true;
-let parametersChanged = false;
-
-function userHasInteracted() {
-  if (!firstInteraction) {
-    return;
-  }
-  firstInteraction = false;
-  let page = 'index';
-  if (state.tutorial != null && state.tutorial !== '') {
-    page = `/v/tutorials/${state.tutorial}`;
-  }
-  ga('set', 'page', page);
-  ga('send', 'pageview', {'sessionControl': 'start'});
-}
-
-function simulationStarted() {
-  ga('send', {
-    hitType: 'event',
-    eventCategory: 'Starting Simulation',
-    eventAction: parametersChanged ? 'changed' : 'unchanged',
-    eventLabel: state.tutorial == null ? '' : state.tutorial
-  });
-  parametersChanged = false;
+  updateDataLegend();
 }
 
 drawDatasetThumbnails();
 makeGUI();
+initServerTrainingPanel();
 generateData(true);
 reset(true);
 hideControls();
