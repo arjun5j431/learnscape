@@ -53,7 +53,7 @@ test("app loads with the full control surface", async ({page}) => {
   const errors = await collectPageErrors(page);
   await gotoApp(page);
 
-  await expect(page).toHaveTitle(/Neural Network Playground/);
+  await expect(page).toHaveTitle(/LearnScape/);
   await expect(page.locator("#play-pause-button")).toBeVisible();
   await expect(page.locator("#next-step-button")).toBeVisible();
   await expect(page.locator("#reset-button")).toBeVisible();

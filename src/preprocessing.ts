@@ -140,9 +140,9 @@ function normalize(values: number[]): number[] {
 }
 
 /**
- * The playground's data canvas is fixed to the [-6, 6] domain (see
- * xDomain in playground.ts). Normalized [0, 1] values are mapped onto
- * this range so uploaded points are fully visible and use the same
+ * The LearnScape data canvas is fixed to the [-6, 6] domain (see
+ * xDomain in the main workbench module). Normalized [0, 1] values are mapped
+ * onto this range so uploaded points are fully visible and use the same
  * coordinate scale as the built-in datasets.
  */
 const CANVAS_HALF_RANGE = 6;
@@ -154,7 +154,7 @@ function toCanvasRange(values: number[]): number[] {
 }
 
 /**
- * Maps labels to the -1/+1 convention the playground expects for
+ * Maps labels to the -1/+1 convention LearnScape expects for
  * classification (tanh output activation, color scale [-1, 0, 1] and a
  * discretize threshold at 0). The largest label value maps to +1 and
  * everything else to -1. Callers must only apply this for

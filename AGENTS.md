@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Fork of Google's TensorFlow Playground (2016-era TS + d3) customized for a major project ("Neural Network Loss Landscape Explorer"): CSV upload/preprocessing (incl. outlier detection), loss-landscape visualization (2D + 3D surfaces, flatness, curvature, trajectories, gradient flow), optimizer selection (SGD/Momentum/Adam), hyperparameter auto-tuning, and Three.js 3D work. The neural net is hand-rolled JS (`src/nn.ts`), not tf.js.
+LearnScape — Neural Network Loss Landscape Explorer (TypeScript + d3 + Three.js, hand-rolled JS `src/nn.ts`): CSV upload/preprocessing (incl. outlier detection), loss-landscape visualization (2D + 3D surfaces, flatness, curvature, trajectories, gradient flow), optimizer selection (SGD/Momentum/Adam), hyperparameter auto-tuning, Explainable AI (feature importance, export) and dark LearnScape workbench.
 
 ## Commands
 

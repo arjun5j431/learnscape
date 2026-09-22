@@ -3,7 +3,7 @@ import * as d3 from "d3";
 /**
  * Frontend for the dedicated training backend (server/server.js).
  *
- * The playground's own network is hardcoded to two canvas coordinates,
+ * The workbench's core network is hardcoded to two canvas coordinates,
  * so real CSVs (multi-column, categorical, regression targets) cannot be
  * trained in the browser. This module talks to the Node backend over
  * HTTP:

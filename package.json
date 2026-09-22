@@ -1,7 +1,7 @@
 {
-  "name": "deep-playground-prototype",
-  "version": "2016.3.10",
-  "description": "",
+  "name": "learnscape-explorer",
+  "version": "2026.1.0",
+  "description": "LearnScape — Neural Network Loss Landscape Explorer",
   "private": true,
   "scripts": {
     "clean": "rimraf dist",

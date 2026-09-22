@@ -174,7 +174,7 @@ function dot(a: number[], b: number[]): number {
 /**
  * Mean square error of the network over (a subset of) the data.
  * `inputFn` builds the network input vector from a data point (defaults
- * to [x, y] — the playground passes its constructInput for consistency
+ * to [x, y] — LearnScape passes its constructInput for consistency
  * with enabled feature toggles).
  */
 export function computeLoss(network: nn.Node[][], data: Example2D[],

@@ -362,7 +362,7 @@ const server = http.createServer((req, res) => {
   const urlPath = req.url.split("?")[0];
 
   if (req.method === "GET" && urlPath === "/api/health") {
-    sendJSON(res, 200, {ok: true, service: "deep-playground-backend"});
+    sendJSON(res, 200, {ok: true, service: "learnscape-backend"});
     return;
   }
 
@@ -401,6 +401,6 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log("Deep Playground backend listening on http://127.0.0.1:" +
+  console.log("LearnScape backend listening on http://127.0.0.1:" +
       PORT + " (serving dist/ + /api)");
 });

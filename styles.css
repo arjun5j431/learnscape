@@ -1,7 +1,6 @@
-/* LearnScape Dark Theme — Neural Network Loss Landscape Explorer
-   Fork of Google TensorFlow Playground, re-themed for LearnScape brand.
-   Palette: deep-space black, charcoal surfaces, neon cyan/violet accents.
-   Distinct from original #f7f7f7 / #183D4E light theme. */
+/* LearnScape — Neural Network Loss Landscape Explorer
+   Dark theme for deep learning experimentation.
+   Palette: deep-space black, charcoal surfaces, neon cyan/violet accents. */
 
 :root {
   --bg: #070a14;

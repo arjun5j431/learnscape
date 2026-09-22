@@ -2,14 +2,14 @@
 
 ## Project Overview
 
-Neural Network Loss Landscape Explorer is an advanced research-oriented
-platform inspired by TensorFlow Playground. Unlike TensorFlow
-Playground, which uses fixed toy datasets, this platform allows users to
-upload their own datasets and automatically preprocess them for neural
-network training. The system combines automated data cleaning, neural
-network experimentation, interactive visualizations, and detailed loss
-landscape analysis to help users understand how optimization and model
-architecture affect generalization.
+LearnScape — Neural Network Loss Landscape Explorer is an original,
+research-oriented deep learning experimentation workbench. Unlike fixed
+toy-dataset demos, this platform allows users to upload their own CSV
+datasets and automatically preprocess them for neural network training.
+The system combines automated data cleaning, neural network
+experimentation, interactive visualizations, and detailed loss landscape
+analysis to help users understand how optimization and model architecture
+affect generalization.
 
 ## Implementation Status
 
@@ -49,8 +49,6 @@ performs:
 -   Training-ready data generation
 
 ### 2. Interactive Neural Network Visualization
-
-Inspired by TensorFlow Playground:
 
 -   Custom neural network architecture design
 -   Layer-wise visualization
